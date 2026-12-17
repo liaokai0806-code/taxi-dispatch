@@ -21,6 +21,8 @@ export interface Order {
   subsidyAmount: number;
   source: string;
   note: string;
+  lineUserId: string;
+  lineDisplayName: string;
   tenantId: string;
   acceptedAt: string | null;
   pickedUpAt: string | null;
@@ -52,6 +54,8 @@ export const OPTIONAL_COLUMNS = [
   "subsidy_amount",
   "note",
   "passenger_phone",
+  "line_user_id",
+  "line_display_name",
   "accepted_at",
   "picked_up_at",
   "completed_at",
@@ -175,6 +179,8 @@ export function normalizeOrder(row: Record<string, unknown>, schema: OrdersSchem
     subsidyAmount: toNumber(row.subsidy_amount) ?? 0,
     source: toText(row.source_channel) || "一般叫車",
     note: toText(row.note),
+    lineUserId: toText(row.line_user_id),
+    lineDisplayName: toText(row.line_display_name),
     tenantId: toText(row.tenant_id) || DEFAULT_FLEET_CODE,
     acceptedAt: row.accepted_at ? toText(row.accepted_at) : null,
     pickedUpAt: row.picked_up_at ? toText(row.picked_up_at) : null,
@@ -229,6 +235,9 @@ export interface NewOrderInput {
   distanceKm: number;
   note: string;
   source: string;
+  customerName?: string;
+  lineUserId?: string;
+  lineDisplayName?: string;
 }
 
 export async function createOrder(fleet: Fleet, schema: OrdersSchema, input: NewOrderInput) {
@@ -237,7 +246,7 @@ export async function createOrder(fleet: Fleet, schema: OrdersSchema, input: New
   }
 
   const row: Record<string, unknown> = {
-    customer_name: "乘客",
+    customer_name: input.customerName?.trim() || input.lineDisplayName?.trim() || "乘客",
     phone: "",
     pickup: input.pickup,
     [schema.dropoffColumn]: input.dropoff,
@@ -250,6 +259,8 @@ export async function createOrder(fleet: Fleet, schema: OrdersSchema, input: New
   if (schema.has.distance_km) row.distance_km = input.distanceKm;
   if (schema.has.source_channel) row.source_channel = input.source;
   if (schema.has.note && input.note) row.note = input.note;
+  if (schema.has.line_user_id && input.lineUserId) row.line_user_id = input.lineUserId;
+  if (schema.has.line_display_name && input.lineDisplayName) row.line_display_name = input.lineDisplayName;
 
   const { data, error } = await getSupabase().from("orders").insert(row).select("*").single();
   if (error) throw new Error(`送出訂單失敗：${error.message}`);

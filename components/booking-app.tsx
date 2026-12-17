@@ -19,6 +19,7 @@ import { DEFAULT_FLEET_CODE, lineHref, matchDriver, type Fleet } from "@/lib/fle
 import { formatCurrency, formatTime } from "@/lib/format";
 import { createOrder, fleetCanUseData, type Order, type OrderStatus } from "@/lib/orders";
 import { useFleet } from "@/lib/use-fleet";
+import { useLineUser } from "@/lib/use-line";
 import { useSchema, useTrackedOrder } from "@/lib/use-orders";
 
 const DEFAULT_KM = 3;
@@ -40,6 +41,8 @@ export function BookingApp({ defaultFleetCode = DEFAULT_FLEET_CODE }: { defaultF
 
 function BookingView({ fleet, unknownCode, fromLine }: { fleet: Fleet; unknownCode: string | null; fromLine: boolean }) {
   const { schema, error: schemaError } = useSchema();
+  const line = useLineUser();
+  const viaLine = fromLine || line.inClient || Boolean(line.profile);
 
   const [pickup, setPickup] = useState("");
   const [dropoff, setDropoff] = useState("");
@@ -88,7 +91,10 @@ function BookingView({ fleet, unknownCode, fromLine }: { fleet: Fleet; unknownCo
         estimatedFare: estimate.fare,
         distanceKm,
         note: note.trim(),
-        source: fromLine ? "LINE 叫車" : "線上叫車",
+        source: viaLine ? "LINE 叫車" : "線上叫車",
+        customerName: line.profile?.displayName,
+        lineUserId: line.profile?.userId,
+        lineDisplayName: line.profile?.displayName,
       });
       window.localStorage.setItem(lastOrderKey(fleet), String(order.id));
       setCreated(order);
@@ -128,17 +134,27 @@ function BookingView({ fleet, unknownCode, fromLine }: { fleet: Fleet; unknownCo
         {unknownCode ? (
           <ErrorBox message={`找不到車行代碼「${unknownCode}」，已改為 ${fleet.name}。`} />
         ) : null}
-        {fromLine ? (
+        {line.profile ? (
           <div className="flex items-center gap-2 rounded-2xl bg-[#06c755] px-4 py-3 text-sm font-medium text-white shadow">
             <MessageCircle className="size-5" />
-            從 LINE 快速叫車，送出後司機會直接接單
+            LINE 已登入：{line.profile.displayName}，不用填電話
+          </div>
+        ) : viaLine ? (
+          <div className="flex items-center gap-2 rounded-2xl bg-[#06c755] px-4 py-3 text-sm font-medium text-white shadow">
+            <MessageCircle className="size-5" />
+            從 LINE 快速叫車，不用填電話
           </div>
         ) : null}
+        {line.error ? <ErrorBox message={`${line.error}。仍可直接叫車。`} /> : null}
         {schemaError ? <ErrorBox message={schemaError} /> : null}
         {bookingClosed ? <ErrorBox message={`${fleet.name}尚未開通線上叫車，請改用電話叫車。`} /> : null}
 
         {current ? (
           <TrackingCard order={current} fleet={fleet} onNew={startNewBooking} />
+        ) : !line.ready ? (
+          <div className="rounded-3xl bg-white shadow-sm">
+            <Loading label="正在連接 LINE…" />
+          </div>
         ) : trackingLoading ? (
           <div className="rounded-3xl bg-white shadow-sm">
             <Loading label="正在讀取你的訂單…" />
@@ -261,6 +277,14 @@ function LocationField({
   );
 }
 
+function orderStatusHint(status: OrderStatus) {
+  if (status === "pending") return "叫車已送出，正在等待司機接單。";
+  if (status === "accepted") return "司機已接單。請用下方電話或 LINE 聯絡司機。";
+  if (status === "picked_up") return "已上車，行程進行中。";
+  if (status === "completed") return "行程已完成。";
+  return "這張訂單已取消，如仍需用車請重新叫車。";
+}
+
 const STEPS: { status: OrderStatus; label: string }[] = [
   { status: "pending", label: "已送出，等待司機接單" },
   { status: "accepted", label: "司機已接單，正在前往" },
@@ -286,9 +310,11 @@ function TrackingCard({ order, fleet, onNew }: { order: Order; fleet: Fleet; onN
         <StatusBadge status={order.status} />
       </div>
 
-      {order.status === "cancelled" ? (
-        <p className="rounded-2xl bg-zinc-100 p-3 text-sm text-zinc-600">這張訂單已取消，如仍需用車請重新叫車。</p>
-      ) : (
+      {order.lineDisplayName ? <p className="text-sm text-zinc-600">乘客 {order.lineDisplayName}（LINE）</p> : null}
+      <p className={`rounded-2xl p-3 text-sm ${order.status === "accepted" ? "bg-sky-50 font-medium text-sky-950" : "bg-amber-50 text-amber-950"}`}>
+        {orderStatusHint(order.status)}
+      </p>
+      {order.status === "cancelled" ? null : (
         <ol className="space-y-3">
           {STEPS.map((step, index) => {
             const reached = index <= currentIndex;

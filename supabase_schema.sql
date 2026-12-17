@@ -13,6 +13,8 @@ alter table public.orders add column if not exists tenant_id      text not null 
 
 -- 乘客不再填電話：passenger_phone 可空，既有 phone / customer_name 也改為可空
 alter table public.orders add column if not exists passenger_phone text;
+alter table public.orders add column if not exists line_user_id text;
+alter table public.orders add column if not exists line_display_name text;
 alter table public.orders alter column phone drop not null;
 alter table public.orders alter column customer_name drop not null;
 

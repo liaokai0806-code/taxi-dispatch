@@ -200,7 +200,7 @@ function DocumentList({ documents }: { documents: DriverDocument[] }) {
         return (
           <li key={`${doc.kind}-${doc.path}`}>
             <a href={driverFileUrl(doc.path)} target="_blank" rel="noreferrer" className="inline-flex rounded-lg bg-white px-2 py-1 text-xs text-sky-700 underline ring-1 ring-zinc-200">
-              調閱{label} · {formatDateTime(doc.uploadedAt)}
+              查看／下載{label} · {formatDateTime(doc.uploadedAt)}
             </a>
           </li>
         );

@@ -279,6 +279,7 @@ function DriverOrderCard({
       <div className="mt-3 rounded-xl bg-zinc-50 p-3">
         <MeterFare quote={quote} rateLabel={fareRate(fleet.fare, new Date(order.createdAt)).rateLabel} amount={quote?.fare ?? order.estimatedFare} />
       </div>
+      {order.lineDisplayName ? <p className="mt-2 text-sm text-zinc-600">乘客 {order.lineDisplayName}（LINE）</p> : null}
       {order.note ? <p className="mt-2 rounded-lg bg-zinc-50 p-2 text-sm text-zinc-600">備註：{order.note}</p> : null}
 
       {order.status === "accepted" || order.status === "picked_up" ? (

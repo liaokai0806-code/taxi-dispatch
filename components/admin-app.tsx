@@ -176,6 +176,7 @@ function AdminOrderRow({
         <div className="min-w-0">
           <p className="text-xs text-zinc-500">
             {formatTime(order.createdAt)} · #{String(order.id).slice(0, 8)} · {order.source}
+            {order.lineDisplayName ? ` · ${order.lineDisplayName}` : ""}
             {order.status === "pending" ? (
               <span className={`ml-2 inline-flex items-center gap-1 ${late ? "font-semibold text-rose-600" : ""}`}>
                 <Clock className="size-3.5" /> 等待 {waitedMin} 分鐘
