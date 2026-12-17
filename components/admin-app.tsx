@@ -2,11 +2,15 @@
 
 import { useState } from "react";
 import { Car, CircleCheck, CircleDollarSign, ClipboardList, Clock, LoaderCircle, Send, X } from "lucide-react";
-import { OpsShell } from "@/components/ops-shell";
+import { DriverManager } from "@/components/driver-manager";
+import { RoleHeader } from "@/components/role-header";
 import { ErrorBox, Loading, RealtimeIndicator, SchemaNotice, StatCard, StatusBadge } from "@/components/ui";
-import { driverLabel, matchDriver, type Fleet } from "@/lib/fleets";
+import { driverSummary, isActiveDriver, matchDriver, packDriver, planLabel, type DriverProfile, type Fleet } from "@/lib/fleets";
+import { MeterFare } from "@/components/meter-fare";
 import { formatCurrency, formatTime, minutesSince, taipeiDayRange } from "@/lib/format";
+import { describeFareRule, fareRate, quoteTrip } from "@/src/lib/fare";
 import { STATUS_LABELS, updateOrder, type Order, type OrderPatch, type OrderStatus } from "@/lib/orders";
+import { useDrivers } from "@/lib/use-drivers";
 import { useFleet } from "@/lib/use-fleet";
 import { useLiveOrders, useNow } from "@/lib/use-orders";
 
@@ -16,7 +20,9 @@ export function AdminApp() {
   const { fleet, unknownCode } = useFleet();
   const [range] = useState(() => taipeiDayRange(new Date()));
   const { orders, setOrders, schema, loading, error, realtime, freshIds, reload } = useLiveOrders(fleet, range);
+  const roster = useDrivers(fleet);
   const now = useNow();
+  const [page, setPage] = useState<"orders" | "drivers">("orders");
   const [filter, setFilter] = useState<Filter>("all");
   const [busyId, setBusyId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -43,11 +49,35 @@ export function AdminApp() {
   }
 
   return (
-    <OpsShell fleet={fleet} unknownCode={unknownCode} title="車行總控台" actions={<RealtimeIndicator state={realtime} />}>
-      <SchemaNotice schema={schema} need={["status", "driver_info", "tenant_id"]} />
+    <div className="min-h-screen bg-[#f4f1ea] pb-10">
+      <RoleHeader fleet={fleet} title="中控台" actions={<RealtimeIndicator state={realtime} />} />
+      <div className="mx-auto max-w-6xl space-y-5 px-4 py-5">
+      {unknownCode ? <ErrorBox message={`找不到車行代碼「${unknownCode}」，已改為 ${fleet.name}。`} /> : null}
+      <SchemaNotice schema={schema} need={["status", "driver_info", "passenger_phone"]} />
+      <div className="grid grid-cols-2 gap-1 rounded-2xl bg-white p-1 shadow-sm">
+        {(
+          [
+            ["orders", "訂單"],
+            ["drivers", "司機管理"],
+          ] as const
+        ).map(([key, label]) => (
+          <button
+            key={key}
+            type="button"
+            onClick={() => setPage(key)}
+            className={`rounded-xl py-3 text-sm font-semibold ${page === key ? "bg-zinc-900 text-white" : "text-zinc-600"}`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+      {page === "drivers" ? (
+        <DriverManager fleet={fleet} drivers={roster.drivers} storage={roster.storage} onSave={roster.upsert} />
+      ) : null}
       {error ? <ErrorBox message={error} /> : null}
       {actionError ? <ErrorBox message={actionError} /> : null}
 
+      {page === "orders" ? <>
       <section className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <StatCard label="今日總單量" value={orders.length} hint={`待派車 ${count("pending")} 筆`} icon={<ClipboardList className="size-5" />} />
         <StatCard label="進行中訂單" value={active.length} hint={`載客中 ${count("picked_up")} 筆`} icon={<Car className="size-5" />} />
@@ -90,11 +120,15 @@ export function AdminApp() {
                   key={String(order.id)}
                   order={order}
                   fleet={fleet}
+                  drivers={roster.drivers}
                   fresh={freshIds.has(String(order.id))}
                   waitedMin={minutesSince(order.createdAt, now)}
                   busy={busyId === String(order.id)}
                   canWrite={Boolean(schema?.has.status)}
-                  onAssign={(driver) => patch(order, { status: "accepted", driverName: driver })}
+                  onAssign={(name) => {
+                    const driver = roster.drivers.find((item) => item.name === name);
+                    void patch(order, { status: "accepted", driverName: driver ? packDriver(driver) : name });
+                  }}
                   onCancel={() => patch(order, { status: "cancelled" })}
                 />
               ))}
@@ -102,15 +136,18 @@ export function AdminApp() {
           )}
         </section>
 
-        <DriverBoard fleet={fleet} active={active} completed={completed} />
+        <DriverBoard fleet={fleet} drivers={roster.drivers} active={active} completed={completed} />
       </div>
-    </OpsShell>
+      </> : null}
+      </div>
+    </div>
   );
 }
 
 function AdminOrderRow({
   order,
   fleet,
+  drivers,
   fresh,
   waitedMin,
   busy,
@@ -120,6 +157,7 @@ function AdminOrderRow({
 }: {
   order: Order;
   fleet: Fleet;
+  drivers: DriverProfile[];
   fresh: boolean;
   waitedMin: number;
   busy: boolean;
@@ -129,6 +167,8 @@ function AdminOrderRow({
 }) {
   const [driver, setDriver] = useState("");
   const late = order.status === "pending" && waitedMin >= 5;
+  const quote = order.distanceKm != null ? quoteTrip(fleet.fare, order.distanceKm, new Date(order.createdAt)) : null;
+  const shownFare = order.status === "completed" && order.fare != null ? order.fare : (quote?.fare ?? order.estimatedFare);
 
   return (
     <li className={`rounded-2xl bg-white p-4 shadow-sm ring-2 ${fresh ? "ring-amber-400" : late ? "ring-rose-200" : "ring-transparent"}`}>
@@ -146,16 +186,23 @@ function AdminOrderRow({
             {order.pickup} → {order.dropoff}
           </p>
           <p className="mt-0.5 text-sm text-zinc-600">
-            {order.customerName} · {order.phone || "無電話"}
-            {order.driverName ? ` · 司機 ${order.driverName}` : ""}
+            {order.driverName ? `司機 ${driverSummary(order.driverName)}` : "尚未派車"}
           </p>
         </div>
         <div className="text-right">
           <StatusBadge status={order.status} />
-          <p className="mt-1 text-sm font-semibold">
-            {order.status === "completed" ? formatCurrency(order.fare) : `約 ${formatCurrency(order.estimatedFare)}`}
-          </p>
+          <p className="mt-1 text-sm font-semibold">{order.status === "completed" ? `實收 ${formatCurrency(shownFare)}` : null}</p>
         </div>
+      </div>
+      <div className="mt-2">
+        <MeterFare quote={quote} rateLabel={fareRate(fleet.fare, new Date(order.createdAt)).rateLabel} amount={quote?.fare ?? order.estimatedFare} />
+        {quote ? null : (
+          <ul className="mt-1 space-y-0.5 text-xs text-zinc-500">
+            {describeFareRule(fleet.fare).map((line) => (
+              <li key={line}>{line}</li>
+            ))}
+          </ul>
+        )}
       </div>
 
       {order.status === "pending" || order.status === "accepted" ? (
@@ -164,9 +211,9 @@ function AdminOrderRow({
             <>
               <select value={driver} onChange={(e) => setDriver(e.target.value)} className="input h-10 w-auto min-w-40 flex-1 text-sm">
                 <option value="">選擇司機手動派單</option>
-                {fleet.drivers.map((d) => (
-                  <option key={d.name} value={driverLabel(d)}>
-                    {driverLabel(d)} · {d.plan === "fulltime" ? "專職" : "兼職"}
+                {drivers.filter(isActiveDriver).map((d) => (
+                  <option key={d.name} value={d.name}>
+                    {d.name} · {d.plate || "未填車牌"}
                   </option>
                 ))}
               </select>
@@ -190,14 +237,15 @@ function AdminOrderRow({
   );
 }
 
-function DriverBoard({ fleet, active, completed }: { fleet: Fleet; active: Order[]; completed: Order[] }) {
+function DriverBoard({ fleet, drivers, active, completed }: { fleet: Fleet; drivers: DriverProfile[]; active: Order[]; completed: Order[] }) {
+  const lookup = { ...fleet, drivers };
   return (
     <aside className="h-fit rounded-2xl bg-white p-4 shadow-sm">
       <h2 className="font-semibold">司機狀態</h2>
       <ul className="mt-3 space-y-2">
-        {fleet.drivers.map((driver) => {
-          const job = active.find((order) => matchDriver(fleet, order.driverName)?.name === driver.name);
-          const trips = completed.filter((order) => matchDriver(fleet, order.driverName)?.name === driver.name);
+        {drivers.map((driver) => {
+          const job = active.find((order) => matchDriver(lookup, order.driverName)?.name === driver.name);
+          const trips = completed.filter((order) => matchDriver(lookup, order.driverName)?.name === driver.name);
           const income = trips.reduce((sum, order) => sum + (order.fare ?? 0), 0);
           return (
             <li key={driver.name} className="rounded-xl bg-zinc-50 p-3 text-sm">
@@ -205,14 +253,14 @@ function DriverBoard({ fleet, active, completed }: { fleet: Fleet; active: Order
                 <b>{driver.name}</b>
                 <span
                   className={`rounded-full px-2 py-0.5 text-xs font-semibold ${
-                    job ? "bg-sky-100 text-sky-800" : "bg-emerald-100 text-emerald-800"
+                    !isActiveDriver(driver) ? "bg-zinc-200 text-zinc-600" : job ? "bg-sky-100 text-sky-800" : "bg-emerald-100 text-emerald-800"
                   }`}
                 >
-                  {job ? STATUS_LABELS[job.status] : "空車"}
+                  {!isActiveDriver(driver) ? "已停用" : job ? STATUS_LABELS[job.status] : "空車"}
                 </span>
               </div>
               <p className="mt-1 text-xs text-zinc-500">
-                {driver.plate} · {driver.plan === "fulltime" ? "專職" : "兼職"} · 今日 {trips.length} 趟 {formatCurrency(income)}
+                {driver.plate} · {planLabel(driver.plan)} · 今日 {trips.length} 趟 {formatCurrency(income)}
               </p>
               {job ? <p className="mt-1 truncate text-xs text-zinc-600">{job.pickup} → {job.dropoff}</p> : null}
             </li>

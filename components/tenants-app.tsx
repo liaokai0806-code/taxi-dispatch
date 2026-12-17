@@ -7,6 +7,7 @@ import { ArrowRight, CircleCheck, Database, MapPin, ShieldCheck, Store, Users } 
 import { OpsShell } from "@/components/ops-shell";
 import { ErrorBox } from "@/components/ui";
 import { FLEETS, findFleet, withFleet, type Fleet } from "@/lib/fleets";
+import { describeFareRule } from "@/src/lib/fare";
 import { formatCurrency } from "@/lib/format";
 import { countOrders, fleetCanUseData } from "@/lib/orders";
 import { useFleet } from "@/lib/use-fleet";
@@ -162,17 +163,15 @@ function FleetCard({
 }
 
 function FleetSettings({ fleet }: { fleet: Fleet }) {
-  const { fare, billing } = fleet;
+  const { billing } = fleet;
   return (
     <section className="grid gap-4 md:grid-cols-3">
       <div className="rounded-2xl bg-white p-4 text-sm shadow-sm">
         <h3 className="font-semibold">車資費率</h3>
         <ul className="mt-2 space-y-1 text-zinc-600">
-          <li>起跳 {formatCurrency(fare.baseFare)}（含 {fare.baseKm} 公里）</li>
-          <li>續程每 {fare.stepMeters} 公尺 {fare.stepFare} 元</li>
-          <li>
-            夜間 {fare.nightStartHour}:00–{fare.nightEndHour}:00 加成 {Math.round(fare.nightSurchargeRate * 100)}%
-          </li>
+          {describeFareRule(fleet.fare).map((line) => (
+            <li key={line}>{line}</li>
+          ))}
         </ul>
       </div>
       <div className="rounded-2xl bg-white p-4 text-sm shadow-sm">

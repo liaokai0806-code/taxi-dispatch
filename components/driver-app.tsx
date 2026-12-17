@@ -1,18 +1,30 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { Banknote, Flag, Hand, HeartHandshake, LoaderCircle, MapPin, Phone, RefreshCw, UserCheck } from "lucide-react";
-import { OpsShell } from "@/components/ops-shell";
+import { useEffect, useState, useSyncExternalStore } from "react";
+import { Flag, Hand, LoaderCircle, MapPin, Navigation, RefreshCw, UserCheck } from "lucide-react";
+import { MeterFare } from "@/components/meter-fare";
+import { RoleHeader } from "@/components/role-header";
 import { ErrorBox, Loading, RealtimeIndicator, SchemaNotice, StatusBadge } from "@/components/ui";
-import { driverLabel, matchDriver, type DriverProfile, type Fleet } from "@/lib/fleets";
-import { formatCurrency, formatTime, minutesSince, taipeiDayRange } from "@/lib/format";
-import { PAYMENT_LABELS, updateOrder, type Order, type OrdersSchema, type PaymentType } from "@/lib/orders";
+import { isActiveDriver, mapsEmbedUrl, mapsNavUrl, placePoint, matchDriver, packDriver, type DriverProfile, type Fleet, type Landmark } from "@/lib/fleets";
+import { fareRate, quoteTrip } from "@/src/lib/fare";
+import { formatTime, minutesSince, taipeiDayRange } from "@/lib/format";
+import { updateOrder, type Order, type OrdersSchema } from "@/lib/orders";
+import { useDrivers } from "@/lib/use-drivers";
 import { useFleet } from "@/lib/use-fleet";
 import { useLiveOrders, useNow } from "@/lib/use-orders";
 
 type Tab = "pending" | "mine" | "done";
 
 const driverKey = (fleet: Fleet) => `taxi:driver:${fleet.code}`;
+
+function useStoredDriver(fleet: Fleet) {
+  const key = driverKey(fleet);
+  return useSyncExternalStore(
+    () => () => {},
+    () => window.localStorage.getItem(key) ?? "",
+    () => "",
+  );
+}
 
 function playChime() {
   try {
@@ -43,18 +55,22 @@ function DriverView({ fleet, unknownCode }: { fleet: Fleet; unknownCode: string 
     return { from: new Date(new Date(today.from).getTime() - 24 * 60 * 60 * 1000).toISOString() };
   });
   const { orders, setOrders, schema, loading, error, realtime, freshIds, reload } = useLiveOrders(fleet, range);
+  const { drivers } = useDrivers(fleet);
   const now = useNow();
-  const [driverName, setDriverName] = useState(() =>
-    typeof window === "undefined" ? "" : (window.localStorage.getItem(driverKey(fleet)) ?? ""),
-  );
-  const me = fleet.drivers.find((driver) => driver.name === driverName) ?? null;
+  const storedDriver = useStoredDriver(fleet);
+  const [overrideDriver, setOverrideDriver] = useState<string | undefined>(undefined);
+  const driverName = overrideDriver ?? storedDriver;
+  const found = drivers.find((driver) => driver.name === driverName) ?? null;
+  const me = found && isActiveDriver(found) ? found : null;
   const [tab, setTab] = useState<Tab>("pending");
   const [busyId, setBusyId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
   const pending = orders.filter((order) => order.status === "pending");
-  const isMine = (order: Order) => !schema?.has.driver_info || matchDriver(fleet, order.driverName)?.name === me?.name;
-  const mine = orders.filter((order) => (order.status === "accepted" || order.status === "picked_up") && isMine(order));
+  const isMine = (order: Order) => !schema?.has.driver_info || matchDriver({ ...fleet, drivers }, order.driverName)?.name === me?.name;
+  const mine = orders
+    .filter((order) => (order.status === "accepted" || order.status === "picked_up") && isMine(order))
+    .sort((a, b) => (b.acceptedAt ?? b.createdAt).localeCompare(a.acceptedAt ?? a.createdAt));
   const todayFrom = taipeiDayRange(new Date(now)).from;
   const done = orders.filter((order) => order.status === "completed" && isMine(order) && order.createdAt >= todayFrom);
 
@@ -65,7 +81,7 @@ function DriverView({ fleet, unknownCode }: { fleet: Fleet; unknownCode: string 
 
   function chooseDriver(driver: DriverProfile) {
     window.localStorage.setItem(driverKey(fleet), driver.name);
-    setDriverName(driver.name);
+    setOverrideDriver(driver.name);
   }
 
   async function act(order: Order, run: (schema: OrdersSchema) => Promise<Order>, nextTab?: Tab) {
@@ -87,14 +103,11 @@ function DriverView({ fleet, unknownCode }: { fleet: Fleet; unknownCode: string 
   const list = tab === "pending" ? pending : tab === "mine" ? mine : done;
 
   return (
-    <OpsShell
-      fleet={fleet}
-      unknownCode={unknownCode}
-      title="司機即時派遣"
-      actions={<RealtimeIndicator state={realtime} />}
-    >
-      <div className="mx-auto max-w-xl space-y-4">
-        <DriverPicker fleet={fleet} me={me} onChoose={chooseDriver} />
+    <div className="min-h-screen bg-[#f4f1ea] pb-8">
+      <RoleHeader fleet={fleet} title="司機接單" actions={<RealtimeIndicator state={realtime} />} />
+      <div className="mx-auto max-w-xl space-y-4 px-4 py-5">
+        {unknownCode ? <ErrorBox message={`找不到車行代碼「${unknownCode}」，已改為 ${fleet.name}。`} /> : null}
+        <DriverPicker drivers={drivers.filter(isActiveDriver)} me={me} onChoose={chooseDriver} />
         <SchemaNotice schema={schema} need={["status", "driver_info", "payment_type", "subsidy_amount"]} />
         {error ? <ErrorBox message={error} /> : null}
         {actionError ? <ErrorBox message={actionError} /> : null}
@@ -135,29 +148,35 @@ function DriverView({ fleet, unknownCode }: { fleet: Fleet; unknownCode: string 
               <DriverOrderCard
                 key={String(order.id)}
                 order={order}
-                fleet={fleet}
                 schema={schema}
                 me={me}
+                fleet={fleet}
+                landmarks={fleet.landmarks}
                 fresh={freshIds.has(String(order.id))}
                 waitedMin={minutesSince(order.createdAt, now)}
                 busy={busyId === String(order.id)}
                 onAccept={() =>
-                  act(order, (s) => updateOrder(order, s, { status: "accepted", driverName: me ? driverLabel(me) : null }), "mine")
+                  act(order, (s) => updateOrder(order, s, { status: "accepted", driverName: me ? packDriver(me) : null }), "mine")
                 }
                 onPickup={() => act(order, (s) => updateOrder(order, s, { status: "picked_up" }))}
-                onSettle={(fare, paymentType, subsidy) =>
-                  act(order, (s) => updateOrder(order, s, { status: "completed", fare, paymentType, subsidyAmount: subsidy }), "done")
-                }
+                onComplete={() => {
+                  const quote = order.distanceKm != null ? quoteTrip(fleet.fare, order.distanceKm, new Date(order.createdAt)) : null;
+                  act(
+                    order,
+                    (s) => updateOrder(order, s, { status: "completed", fare: quote?.fare ?? order.estimatedFare ?? order.fare ?? undefined }),
+                    "done",
+                  );
+                }}
               />
             ))}
           </ul>
         )}
       </div>
-    </OpsShell>
+    </div>
   );
 }
 
-function DriverPicker({ fleet, me, onChoose }: { fleet: Fleet; me: DriverProfile | null; onChoose: (d: DriverProfile) => void }) {
+function DriverPicker({ drivers, me, onChoose }: { drivers: DriverProfile[]; me: DriverProfile | null; onChoose: (d: DriverProfile) => void }) {
   const [open, setOpen] = useState(false);
   if (me && !open) {
     return (
@@ -165,7 +184,7 @@ function DriverPicker({ fleet, me, onChoose }: { fleet: Fleet; me: DriverProfile
         <div className="flex items-center gap-2 text-sm">
           <UserCheck className="size-5 text-emerald-600" />
           <span>
-            目前登入：<b>{me.name}</b> · {me.plate} · {me.plan === "fulltime" ? "專職" : "兼職"}
+            目前登入：<b>{me.name}</b> · {me.plate || "未填車牌"}
           </span>
         </div>
         <button type="button" onClick={() => setOpen(true)} className="text-sm text-zinc-500 underline">
@@ -178,7 +197,7 @@ function DriverPicker({ fleet, me, onChoose }: { fleet: Fleet; me: DriverProfile
     <div className="rounded-2xl bg-white p-4 shadow-sm">
       <p className="text-sm font-semibold">請選擇你的司機身分</p>
       <div className="mt-3 grid grid-cols-2 gap-2">
-        {fleet.drivers.map((driver) => (
+        {drivers.map((driver) => (
           <button
             key={driver.name}
             type="button"
@@ -190,7 +209,7 @@ function DriverPicker({ fleet, me, onChoose }: { fleet: Fleet; me: DriverProfile
           >
             <b>{driver.name}</b>
             <span className="block text-xs text-zinc-500">
-              {driver.plate} · {driver.plan === "fulltime" ? "專職" : "兼職"}
+              {driver.plate || "未填車牌"} · {driver.vehicle || "未填車型"}
             </span>
           </button>
         ))}
@@ -201,33 +220,34 @@ function DriverPicker({ fleet, me, onChoose }: { fleet: Fleet; me: DriverProfile
 
 function DriverOrderCard({
   order,
-  fleet,
   schema,
   me,
+  fleet,
+  landmarks,
   fresh,
   waitedMin,
   busy,
   onAccept,
   onPickup,
-  onSettle,
+  onComplete,
 }: {
   order: Order;
-  fleet: Fleet;
   schema: OrdersSchema | null;
   me: DriverProfile | null;
+  fleet: Fleet;
+  landmarks: Landmark[];
   fresh: boolean;
   waitedMin: number;
   busy: boolean;
   onAccept: () => void;
   onPickup: () => void;
-  onSettle: (fare: number, paymentType: PaymentType, subsidy: number) => void;
+  onComplete: () => void;
 }) {
-  const [settling, setSettling] = useState(false);
-  const [fareText, setFareText] = useState(String(order.estimatedFare ?? fleet.fare.baseFare));
-  const [payment, setPayment] = useState<PaymentType>("cash");
-  const fare = Math.max(0, Math.round(Number(fareText) || 0));
-  const subsidy = payment === "senior_card" ? Math.min(fare, fleet.billing.seniorCardSubsidyCap) : 0;
   const canWrite = Boolean(schema?.has.status);
+  const quote = order.distanceKm != null ? quoteTrip(fleet.fare, order.distanceKm, new Date(order.createdAt)) : null;
+  const goingToDropoff = order.status === "picked_up";
+  const destination = goingToDropoff ? order.dropoff : order.pickup;
+  const point = destination ? placePoint(destination, landmarks) : null;
 
   return (
     <li
@@ -248,29 +268,21 @@ function DriverOrderCard({
           <MapPin className="mt-0.5 size-5 shrink-0 text-emerald-600" />
           {order.pickup}
         </p>
-        <p className="flex items-start gap-2 text-base font-semibold">
-          <Flag className="mt-0.5 size-5 shrink-0 text-rose-600" />
-          {order.dropoff}
-        </p>
+        {order.dropoff ? (
+          <p className="flex items-start gap-2 text-base font-semibold">
+            <Flag className="mt-0.5 size-5 shrink-0 text-rose-600" />
+            {order.dropoff}
+          </p>
+        ) : null}
       </div>
 
-      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-sm">
-        <span className="text-zinc-600">
-          {order.customerName}
-          {order.phone ? (
-            <a href={`tel:${order.phone}`} className="ml-2 inline-flex items-center gap-1 text-sky-700">
-              <Phone className="size-4" />
-              {order.phone}
-            </a>
-          ) : null}
-        </span>
-        <span className="font-semibold">
-          {order.status === "completed" ? `實收 ${formatCurrency(order.fare)}` : `預估 ${formatCurrency(order.estimatedFare)}`}
-        </span>
+      <div className="mt-3 rounded-xl bg-zinc-50 p-3">
+        <MeterFare quote={quote} rateLabel={fareRate(fleet.fare, new Date(order.createdAt)).rateLabel} amount={quote?.fare ?? order.estimatedFare} />
       </div>
       {order.note ? <p className="mt-2 rounded-lg bg-zinc-50 p-2 text-sm text-zinc-600">備註：{order.note}</p> : null}
-      {order.driverName && order.status !== "pending" ? (
-        <p className="mt-2 text-xs text-zinc-500">司機：{order.driverName}</p>
+
+      {order.status === "accepted" || order.status === "picked_up" ? (
+        <RoutePanel title={goingToDropoff ? "前往下車點" : "前往上車點"} place={destination} point={point} landmarks={landmarks} />
       ) : null}
 
       <div className="mt-4">
@@ -282,64 +294,63 @@ function DriverOrderCard({
             className="btn h-12 w-full bg-amber-400 text-base text-zinc-950"
           >
             {busy ? <LoaderCircle className="size-5 animate-spin" /> : <Hand className="size-5" />}
-            {me ? "搶單／接單" : "請先選擇司機身分"}
+            {me ? "接單" : "請先選擇司機身分"}
           </button>
         ) : order.status === "accepted" ? (
-          <button type="button" disabled={busy || !canWrite} onClick={onPickup} className="btn h-12 w-full bg-sky-500 text-base text-white">
-            {busy ? <LoaderCircle className="size-5 animate-spin" /> : <UserCheck className="size-5" />}
-            已接到乘客
-          </button>
-        ) : order.status === "picked_up" && !settling ? (
-          <button type="button" disabled={!canWrite} onClick={() => setSettling(true)} className="btn h-12 w-full bg-emerald-600 text-base text-white">
-            <Banknote className="size-5" />
-            完成行程結算
-          </button>
+          <div className="space-y-2">
+            <a href={mapsNavUrl(order.pickup, landmarks)} target="_blank" rel="noreferrer" className="btn h-14 w-full bg-zinc-900 text-base text-white">
+              <Navigation className="size-5" />
+              開啟 Google Maps 導航
+            </a>
+            <button type="button" disabled={busy || !canWrite} onClick={onPickup} className="btn h-12 w-full bg-sky-500 text-base text-white">
+              {busy ? <LoaderCircle className="size-5 animate-spin" /> : <UserCheck className="size-5" />}
+              已上車
+            </button>
+          </div>
         ) : order.status === "picked_up" ? (
-          <div className="space-y-3 rounded-2xl bg-emerald-50 p-3">
-            <label className="block text-sm font-medium text-emerald-900">
-              跳表車資（元）
-              <input value={fareText} onChange={(e) => setFareText(e.target.value)} inputMode="numeric" className="input mt-1" />
-            </label>
-            <div className="grid grid-cols-2 gap-2">
-              {(["cash", "senior_card"] as const).map((type) => (
-                <button
-                  key={type}
-                  type="button"
-                  onClick={() => setPayment(type)}
-                  className={`flex items-center justify-center gap-1.5 rounded-xl py-2.5 text-sm font-semibold ring-1 ${
-                    payment === type ? "bg-emerald-600 text-white ring-emerald-600" : "bg-white text-emerald-900 ring-emerald-200"
-                  }`}
-                >
-                  {type === "cash" ? <Banknote className="size-4" /> : <HeartHandshake className="size-4" />}
-                  {type === "senior_card" ? fleet.billing.seniorCardLabel : PAYMENT_LABELS[type]}
-                </button>
-              ))}
-            </div>
-            {payment === "senior_card" ? (
-              <p className="text-sm text-emerald-900">
-                補貼 {formatCurrency(subsidy)}（每趟上限 {fleet.billing.seniorCardSubsidyCap} 元），乘客自付 {formatCurrency(fare - subsidy)}
-                {!schema?.has.payment_type ? "。資料庫尚無 payment_type 欄位，補貼不會被記錄。" : ""}
-              </p>
+          <div className="space-y-2">
+            {order.dropoff ? (
+              <a href={mapsNavUrl(order.dropoff, landmarks)} target="_blank" rel="noreferrer" className="btn h-14 w-full bg-zinc-900 text-base text-white">
+                <Navigation className="size-5" />
+                導航前往下車點
+              </a>
             ) : (
-              <p className="text-sm text-emerald-900">向乘客收取 {formatCurrency(fare)}</p>
+              <p className="rounded-xl bg-zinc-50 p-3 text-sm text-zinc-500">這趟沒有填下車地點。</p>
             )}
-            <div className="flex gap-2">
-              <button type="button" onClick={() => setSettling(false)} className="btn flex-1 bg-white text-zinc-700 ring-1 ring-zinc-200">
-                返回
-              </button>
-              <button
-                type="button"
-                disabled={busy || fare <= 0}
-                onClick={() => onSettle(fare, payment, subsidy)}
-                className="btn flex-[2] bg-emerald-600 text-white"
-              >
-                {busy ? <LoaderCircle className="size-4 animate-spin" /> : null}
-                確認結算
-              </button>
-            </div>
+            <button type="button" disabled={busy || !canWrite} onClick={onComplete} className="btn h-12 w-full bg-emerald-600 text-base text-white">
+              {busy ? <LoaderCircle className="size-5 animate-spin" /> : null}
+              完成行程
+            </button>
           </div>
         ) : null}
       </div>
     </li>
+  );
+}
+
+function RoutePanel({
+  title,
+  place,
+  point,
+  landmarks,
+}: {
+  title: string;
+  place: string;
+  point: Landmark | null;
+  landmarks: Landmark[];
+}) {
+  if (!place) return null;
+  return (
+    <div className="mt-4 overflow-hidden rounded-2xl bg-zinc-50 ring-1 ring-zinc-200">
+      <div className="p-3">
+        <p className="text-sm font-semibold">{title}</p>
+        <p className="mt-1 text-sm text-zinc-700">{place}</p>
+        <p className="mt-1 text-xs text-zinc-500">
+          {point ? `座標 ${point.lat.toFixed(4)}, ${point.lng.toFixed(4)} · ` : ""}
+          由你的目前位置開車前往
+        </p>
+      </div>
+      <iframe title={title} src={mapsEmbedUrl(place, landmarks)} className="h-56 w-full border-0" loading="lazy" referrerPolicy="no-referrer-when-downgrade" />
+    </div>
   );
 }

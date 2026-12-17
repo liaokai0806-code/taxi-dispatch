@@ -19,10 +19,16 @@ export interface DriverSettlement {
 }
 
 export const PLAN_LABELS: Record<DriverSettlement["plan"], string> = {
-  fulltime: "專職月費制",
+  fulltime: "全職方案",
   parttime: "兼職單趟抽成制",
+  project199: "199專案",
+  senior: "敬老愛心",
   unassigned: "未指派司機",
 };
+
+function usesCommission(plan: DriverSettlement["plan"]) {
+  return plan === "parttime" || plan === "project199" || plan === "senior";
+}
 
 /**
  * Senior-card subsidies are claimed from the county by the fleet and passed on to the driver,
@@ -51,11 +57,11 @@ export function buildSettlements(fleet: Fleet, completed: Order[], billing: Bill
 
   for (const order of completed) {
     const driver = matchDriver(fleet, order.driverName);
-    const key = driver?.name ?? (order.driverName ? `other:${order.driverName}` : "unassigned");
+    const key = driver?.name ?? "unassigned";
     if (!rows.has(key)) {
       rows.set(key, {
         key,
-        name: order.driverName ?? "未指派",
+        name: driver?.name ?? "未指派",
         plate: "—",
         plan: order.driverName ? "parttime" : "unassigned",
         registered: false,
@@ -82,7 +88,7 @@ export function buildSettlements(fleet: Fleet, completed: Order[], billing: Bill
 
   for (const row of rows.values()) {
     if (row.plan === "fulltime") row.fleetFee = billing.fulltimeMonthlyFee;
-    else if (row.plan === "parttime") row.fleetFee = Math.round(row.grossFare * billing.parttimeCommissionRate);
+    else if (usesCommission(row.plan)) row.fleetFee = Math.round(row.grossFare * billing.parttimeCommissionRate);
     row.settlement = row.subsidy - row.fleetFee;
   }
 
@@ -96,7 +102,7 @@ export function buildSettlements(fleet: Fleet, completed: Order[], billing: Bill
       cashCollected: sum.cashCollected + row.cashCollected,
       fleetFee: sum.fleetFee + row.fleetFee,
       monthlyFees: sum.monthlyFees + (row.plan === "fulltime" ? row.fleetFee : 0),
-      commissions: sum.commissions + (row.plan === "parttime" ? row.fleetFee : 0),
+      commissions: sum.commissions + (usesCommission(row.plan) ? row.fleetFee : 0),
     }),
     { trips: 0, grossFare: 0, subsidy: 0, seniorTrips: 0, cashCollected: 0, fleetFee: 0, monthlyFees: 0, commissions: 0 },
   );

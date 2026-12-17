@@ -34,6 +34,7 @@ export function RealtimeIndicator({ state }: { state: RealtimeState }) {
 const COLUMN_PURPOSE: Partial<Record<OptionalColumn, string>> = {
   status: "訂單狀態流轉",
   driver_info: "記錄接單司機",
+  passenger_phone: "乘客電話改為可空",
   tenant_id: "多車行資料隔離",
   fare: "實收車資",
   payment_type: "敬老愛心卡拆帳",

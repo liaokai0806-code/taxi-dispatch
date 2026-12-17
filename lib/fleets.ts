@@ -1,9 +1,68 @@
-export type DriverPlan = "fulltime" | "parttime";
+export type DriverPlan = "fulltime" | "parttime" | "project199" | "senior";
+export type DriverStatus = "active" | "inactive";
+export type DriverDocKind = "license" | "vehicle_registration" | "practice_permit";
+
+export interface DriverDocument {
+  kind: DriverDocKind;
+  path: string;
+  uploadedAt: string;
+  fileName: string;
+}
 
 export interface DriverProfile {
+  id?: string;
   name: string;
   plate: string;
   plan: DriverPlan;
+  status?: DriverStatus;
+  vehicle?: string;
+  phone?: string;
+  lineId?: string;
+  documents?: DriverDocument[];
+}
+
+export const DRIVER_PLANS: { id: Exclude<DriverPlan, "parttime">; label: string }[] = [
+  { id: "project199", label: "199專案" },
+  { id: "senior", label: "敬老愛心" },
+  { id: "fulltime", label: "全職方案" },
+];
+
+export const DRIVER_DOCUMENTS: { id: DriverDocKind; label: string }[] = [
+  { id: "license", label: "駕照" },
+  { id: "vehicle_registration", label: "行照" },
+  { id: "practice_permit", label: "執業登記證" },
+];
+
+export function planLabel(plan: DriverPlan) {
+  if (plan === "parttime") return "兼職";
+  return DRIVER_PLANS.find((item) => item.id === plan)?.label ?? plan;
+}
+
+export function parsePlan(value: string | null | undefined): DriverPlan {
+  if (value === "fulltime" || value === "parttime" || value === "project199" || value === "senior") return value;
+  return "project199";
+}
+
+export function isActiveDriver(driver: DriverProfile) {
+  return driver.status !== "inactive";
+}
+
+export function parseDocuments(value: unknown): DriverDocument[] {
+  if (!Array.isArray(value)) return [];
+  const kinds = new Set<string>(DRIVER_DOCUMENTS.map((item) => item.id));
+  return value.flatMap((item) => {
+    if (!item || typeof item !== "object") return [];
+    const doc = item as Partial<DriverDocument>;
+    if (!doc.path || !doc.kind || !kinds.has(doc.kind)) return [];
+    return [
+      {
+        kind: doc.kind,
+        path: String(doc.path),
+        uploadedAt: doc.uploadedAt ? String(doc.uploadedAt) : new Date(0).toISOString(),
+        fileName: doc.fileName ? String(doc.fileName) : "證件",
+      },
+    ];
+  });
 }
 
 export interface Landmark {
@@ -18,8 +77,18 @@ export interface FareRule {
   stepMeters: number;
   stepFare: number;
   nightSurchargeRate: number;
+  /** 夜間固定加價（元）。沒有就省略，畫面顯示無。與百分比可並用。 */
+  nightSurchargeYuan?: number;
+  /** 特殊、預約或其他加價（元）。沒有就省略，畫面顯示無。 */
+  extraSurchargeYuan?: number;
   nightStartHour: number;
   nightEndHour: number;
+  /** 未改表：false 固定 100 元，true 固定 120 元。省略則 2027-01-01 自動切換。 */
+  useNewMeter?: boolean;
+  /** 直接指定起程金額，優先於日期與 useNewMeter。 */
+  baseFareOverride?: number;
+  /** 春節加成開關。開啟後全日依夜間跳表，再加 50 元。 */
+  lunarNewYear?: boolean;
 }
 
 export interface BillingRule {
@@ -56,12 +125,13 @@ export const FLEETS: Fleet[] = [
     plan: "pro",
     fare: {
       baseFare: 100,
-      baseKm: 1.25,
-      stepMeters: 250,
+      baseKm: 1,
+      stepMeters: 230,
       stepFare: 5,
       nightSurchargeRate: 0.2,
-      nightStartHour: 23,
+      nightStartHour: 22,
       nightEndHour: 6,
+      lunarNewYear: false,
     },
     billing: {
       fulltimeMonthlyFee: 6000,
@@ -92,12 +162,13 @@ export const FLEETS: Fleet[] = [
     plan: "starter",
     fare: {
       baseFare: 100,
-      baseKm: 1.5,
-      stepMeters: 250,
+      baseKm: 1,
+      stepMeters: 230,
       stepFare: 5,
       nightSurchargeRate: 0.2,
-      nightStartHour: 23,
+      nightStartHour: 22,
       nightEndHour: 6,
+      lunarNewYear: false,
     },
     billing: {
       fulltimeMonthlyFee: 5000,
@@ -132,11 +203,93 @@ export function withFleet(path: string, fleetCode: string, extra?: Record<string
 }
 
 export function driverLabel(driver: DriverProfile) {
-  return `${driver.name}（${driver.plate}）`;
+  return driver.plate ? `${driver.name}（${driver.plate}）` : driver.name;
 }
 
-/** driver_info is free text (older orders may hold just a plate or a name), so match loosely. */
+export function packDriver(driver: DriverProfile) {
+  return JSON.stringify({
+    name: driver.name,
+    plate: driver.plate,
+    vehicle: driver.vehicle ?? "",
+    phone: driver.phone ?? "",
+    line: driver.lineId ?? "",
+    plan: driver.plan,
+  });
+}
+
+export function unpackDriver(raw: string | null): DriverProfile | null {
+  if (!raw?.trim().startsWith("{")) return null;
+  try {
+    const value = JSON.parse(raw) as {
+      name?: string;
+      plate?: string;
+      vehicle?: string;
+      phone?: string;
+      line?: string;
+      plan?: string;
+    };
+    if (!value.name?.trim()) return null;
+    return {
+      name: value.name.trim(),
+      plate: value.plate?.trim() ?? "",
+      vehicle: value.vehicle?.trim() ?? "",
+      phone: value.phone?.trim() ?? "",
+      lineId: value.line?.trim() ?? "",
+      plan: parsePlan(value.plan),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function driverSummary(raw: string | null) {
+  const packed = unpackDriver(raw);
+  if (packed) return driverLabel(packed);
+  return raw?.trim() ?? "";
+}
+
+export function lineHref(lineId: string | undefined) {
+  const value = lineId?.trim();
+  if (!value) return null;
+  if (/^https?:\/\//i.test(value)) return value;
+  return `https://line.me/ti/p/~${encodeURIComponent(value.replace(/^@/, ""))}`;
+}
+
+export function placePoint(place: string, landmarks: Landmark[]) {
+  return landmarks.find((item) => item.name === place.trim()) ?? null;
+}
+
+export function mapsUrl(place: string) {
+  return mapsNavUrl(place);
+}
+
+/** Prefer landmark coordinates so Google Maps opens the exact pin, and fall back to the address. */
+export function mapsNavUrl(place: string, landmarks: Landmark[] = []) {
+  const point = placePoint(place, landmarks);
+  const destination = point ? `${point.lat},${point.lng}` : place;
+  return `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(destination)}&travelmode=driving`;
+}
+
+export function mapsEmbedUrl(place: string, landmarks: Landmark[] = []) {
+  const point = placePoint(place, landmarks);
+  const query = point ? `${point.lat},${point.lng}` : place;
+  return `https://maps.google.com/maps?q=${encodeURIComponent(query)}&z=16&output=embed`;
+}
+
+/** driver_info may be plain text from older orders, or a JSON snapshot written at accept time. */
 export function matchDriver(fleet: Fleet, driverInfo: string | null) {
+  const packed = unpackDriver(driverInfo);
+  if (packed) {
+    const listed = fleet.drivers.find((driver) => driver.name === packed.name);
+    if (!listed) return packed;
+    return {
+      ...listed,
+      plate: packed.plate || listed.plate,
+      vehicle: packed.vehicle || listed.vehicle,
+      phone: packed.phone || listed.phone,
+      lineId: packed.lineId || listed.lineId,
+    };
+  }
   if (!driverInfo) return undefined;
-  return fleet.drivers.find((driver) => driverInfo.includes(driver.name) || driverInfo.includes(driver.plate));
+  return fleet.drivers.find((driver) => driverInfo.includes(driver.name) || (driver.plate && driverInfo.includes(driver.plate)));
 }

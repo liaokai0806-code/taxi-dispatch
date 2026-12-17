@@ -11,6 +11,11 @@ alter table public.orders add column if not exists source_channel text default '
 -- 多租戶：既有訂單一律歸屬仟合計程車
 alter table public.orders add column if not exists tenant_id      text not null default 'qianhe';
 
+-- 乘客不再填電話：passenger_phone 可空，既有 phone / customer_name 也改為可空
+alter table public.orders add column if not exists passenger_phone text;
+alter table public.orders alter column phone drop not null;
+alter table public.orders alter column customer_name drop not null;
+
 -- 叫車試算
 alter table public.orders add column if not exists estimated_fare numeric;
 alter table public.orders add column if not exists distance_km    numeric;
@@ -30,8 +35,58 @@ update public.orders set status = 'pending' where status is null;
 
 create index if not exists orders_tenant_created_idx on public.orders (tenant_id, created_at desc);
 
+-- 司機名冊：姓名、電話、車牌、車型顏色、LINE、方案、狀態，以及證件照片路徑。
+create table if not exists public.drivers (
+  id bigint generated always as identity primary key,
+  tenant_id text not null default 'qianhe',
+  name text not null,
+  plate text,
+  vehicle text,
+  phone text,
+  line_id text,
+  plan text not null default 'project199',
+  status text not null default 'active',
+  documents jsonb not null default '[]'::jsonb,
+  created_at timestamptz not null default now()
+);
+
+alter table public.drivers add column if not exists vehicle text;
+alter table public.drivers add column if not exists phone text;
+alter table public.drivers add column if not exists line_id text;
+alter table public.drivers add column if not exists plan text not null default 'project199';
+alter table public.drivers add column if not exists status text not null default 'active';
+alter table public.drivers add column if not exists documents jsonb not null default '[]'::jsonb;
+
+-- 證件照片 bucket。路徑與上傳時間寫在 drivers.documents。
+insert into storage.buckets (id, name, public)
+values ('driver-documents', 'driver-documents', true)
+on conflict (id) do update set public = excluded.public;
+
+do $$
+begin
+  if not exists (select 1 from pg_policies where schemaname = 'storage' and tablename = 'objects' and policyname = 'driver_docs_anon_select') then
+    create policy driver_docs_anon_select on storage.objects for select to anon using (bucket_id = 'driver-documents');
+  end if;
+  if not exists (select 1 from pg_policies where schemaname = 'storage' and tablename = 'objects' and policyname = 'driver_docs_anon_insert') then
+    create policy driver_docs_anon_insert on storage.objects for insert to anon with check (bucket_id = 'driver-documents');
+  end if;
+  if not exists (select 1 from pg_policies where schemaname = 'storage' and tablename = 'objects' and policyname = 'driver_docs_anon_update') then
+    create policy driver_docs_anon_update on storage.objects for update to anon using (bucket_id = 'driver-documents') with check (bucket_id = 'driver-documents');
+  end if;
+end $$;
+
 -- 2. 權限：叫車頁新增訂單、司機與總控台更新狀態
 grant select, insert, update on public.orders to anon;
+grant select, insert, update, delete on public.drivers to anon;
+do $$
+declare
+  seq text;
+begin
+  select pg_get_serial_sequence('public.drivers', 'id') into seq;
+  if seq is not null then
+    execute format('grant usage, select on sequence %s to anon', seq);
+  end if;
+end $$;
 
 -- 若 orders 已開啟 Row Level Security，需要以下 policy（RLS 未開啟時不影響）
 do $$
@@ -44,6 +99,10 @@ begin
   end if;
   if not exists (select 1 from pg_policies where schemaname = 'public' and tablename = 'orders' and policyname = 'orders_anon_update') then
     create policy orders_anon_update on public.orders for update to anon using (true) with check (true);
+  end if;
+  if not exists (select 1 from pg_policies where schemaname = 'public' and tablename = 'drivers' and policyname = 'drivers_anon_all') then
+    alter table public.drivers enable row level security;
+    create policy drivers_anon_all on public.drivers for all to anon using (true) with check (true);
   end if;
 end $$;
 

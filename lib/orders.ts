@@ -51,6 +51,7 @@ export const OPTIONAL_COLUMNS = [
   "payment_type",
   "subsidy_amount",
   "note",
+  "passenger_phone",
   "accepted_at",
   "picked_up_at",
   "completed_at",
@@ -161,7 +162,7 @@ export function normalizeOrder(row: Record<string, unknown>, schema: OrdersSchem
     id: row.id as string | number,
     createdAt: toText(row.created_at),
     customerName: toText(row.customer_name) || "未填姓名",
-    phone: toText(row.phone),
+    phone: toText(row.passenger_phone) || toText(row.phone),
     pickup: toText(row.pickup) || "未填上車地點",
     dropoff: toText(row[schema.dropoffColumn]) || "未填下車地點",
     status: normalizeStatus(row.status),
@@ -222,8 +223,6 @@ export async function fetchOrder(id: string | number, schema: OrdersSchema) {
 }
 
 export interface NewOrderInput {
-  customerName: string;
-  phone: string;
   pickup: string;
   dropoff: string;
   estimatedFare: number;
@@ -238,11 +237,12 @@ export async function createOrder(fleet: Fleet, schema: OrdersSchema, input: New
   }
 
   const row: Record<string, unknown> = {
-    customer_name: input.customerName,
-    phone: input.phone,
+    customer_name: "乘客",
+    phone: "",
     pickup: input.pickup,
     [schema.dropoffColumn]: input.dropoff,
   };
+  if (schema.has.passenger_phone) row.passenger_phone = null;
   if (schema.has.status) row.status = STATUS_DB_VALUE.pending;
   if (schema.has.tenant_id) row.tenant_id = fleet.code;
   if (schema.has.estimated_fare) row.estimated_fare = input.estimatedFare;
