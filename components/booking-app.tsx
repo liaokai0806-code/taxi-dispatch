@@ -13,6 +13,7 @@ import {
   Plus,
 } from "lucide-react";
 import { MeterFare } from "@/components/meter-fare";
+import { RoleSwitch } from "@/components/role-switch";
 import { ErrorBox, Loading, StatusBadge } from "@/components/ui";
 import { fareRate, landmarkDistanceKm, quoteTrip } from "@/src/lib/fare";
 import { DEFAULT_FLEET_CODE, lineHref, matchDriver, type Fleet } from "@/lib/fleets";
@@ -127,6 +128,9 @@ function BookingView({ fleet, unknownCode, fromLine }: { fleet: Fleet; unknownCo
             <h1 className="text-xl font-bold">{fleet.name}</h1>
             <p className="text-sm text-zinc-300">{fleet.tagline}</p>
           </div>
+        </div>
+        <div className="mx-auto mt-4 max-w-md">
+          <RoleSwitch />
         </div>
       </header>
 

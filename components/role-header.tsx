@@ -1,5 +1,6 @@
 import { CarTaxiFront } from "lucide-react";
 import type { ReactNode } from "react";
+import { RoleSwitch } from "@/components/role-switch";
 import type { Fleet } from "@/lib/fleets";
 
 export function RoleHeader({
@@ -22,6 +23,9 @@ export function RoleHeader({
           <h1 className="truncate text-xl font-semibold">{title}</h1>
         </div>
         {actions}
+      </div>
+      <div className="mx-auto max-w-3xl px-4 pb-4">
+        <RoleSwitch />
       </div>
     </header>
   );
