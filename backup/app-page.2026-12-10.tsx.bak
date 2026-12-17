@@ -1,0 +1,197 @@
+'use client';
+
+// 引入 React 狀態管理、生命週期 Hook 與 Supabase 連線函式
+import { useEffect, useState } from 'react';
+import { createClient } from '@supabase/supabase-js';
+
+// 建立 Supabase 連線實例（從環境變數讀取專案網址與匿名金鑰）
+const supabase = createClient(
+  process.env.NEXT_PUBLIC_SUPABASE_URL!,
+  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
+);
+
+// 定義對帳頁面會用到的訂單欄位型別
+type Order = {
+  id: number | string;
+  customer_name: string | null;
+  phone: string | null;
+  pickup: string | null;
+  dropoff: string | null;
+  status: string | null;
+  driver_info?: string | null;
+  fare?: number | null;
+  source_channel?: string | null;
+};
+
+// 定義分組加總後每一列的統計資料結構
+type SummaryRow = {
+  name: string;
+  count: number;
+  totalFare: number;
+};
+
+export default function ReportPage() {
+  // === 1. 狀態區 ===
+  const [orders, setOrders] = useState<Order[]>([]); // 存放已完成（dropped_off）的訂單
+  const [loading, setLoading] = useState(true); // 是否正在讀取資料
+  const [errorMsg, setErrorMsg] = useState<string | null>(null); // 錯誤提示訊息
+  const [groupMode, setGroupMode] = useState<'source' | 'driver'>('source'); // 統計方式：依「來源」或「司機/車號」
+
+  // === 2. 資料庫查詢區 ===
+  // 只抓取 status 為 'dropped_off'（已下車完成）的訂單來算對帳金額
+  async function fetchOrders() {
+    setLoading(true);
+    setErrorMsg(null);
+
+    const { data, error } = await supabase
+      .from('orders')
+      .select('*')
+      .eq('status', 'dropped_off')
+      .order('id', { ascending: false });
+
+    if (error) {
+      setErrorMsg(error.message);
+    } else {
+      setOrders(data ?? []);
+    }
+
+    setLoading(false);
+  }
+
+  // 頁面初次載入時自動抓一次已完成訂單
+  useEffect(() => {
+    fetchOrders();
+  }, []);
+
+  // === 3. 分組統計計算區 ===
+  // 依目前選擇的 groupMode，把相同名稱的訂單數與車資累加起來
+  const groupedMap = new Map<string, SummaryRow>();
+
+  orders.forEach((o) => {
+    const keyName =
+      groupMode === 'source'
+        ? (o.source_channel ?? '').trim() || '一般叫車'
+        : (o.driver_info ?? '').trim() || '未填車號/司機';
+
+    const current = groupedMap.get(keyName) ?? {
+      name: keyName,
+      count: 0,
+      totalFare: 0,
+    };
+
+    current.count += 1;
+    current.totalFare += Number(o.fare) || 0;
+    groupedMap.set(keyName, current);
+  });
+
+  // 將分組結果轉成陣列，並依照「車資合計」由高到低排序
+  const rows = Array.from(groupedMap.values()).sort((a, b) => b.totalFare - a.totalFare);
+
+  // 計算全部已完成訂單的總單數與總車資
+  const grandCount = rows.reduce((sum, r) => sum + r.count, 0);
+  const grandFare = rows.reduce((sum, r) => sum + r.totalFare, 0);
+
+  // === 4. 畫面渲染區 ===
+  return (
+    <main className="min-h-screen bg-slate-950 text-slate-100 p-6 max-w-4xl mx-auto space-y-6">
+      {/* 頁首標題與跨頁切換按鈕 */}
+      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-4">
+        <div>
+          <p className="text-xs tracking-widest text-amber-400 font-semibold">SETTLEMENT REPORT</p>
+          <h1 className="text-2xl font-bold">已完成訂單對帳統計</h1>
+        </div>
+        <div className="flex items-center gap-2">
+          <a
+            href="/"
+            className="px-4 py-2 rounded bg-slate-800 border border-slate-700 text-slate-200 font-semibold text-sm hover:bg-slate-700"
+          >
+            回派遣首頁
+          </a>
+          <a
+            href="/driver"
+            className="px-4 py-2 rounded bg-slate-800 border border-slate-700 text-amber-300 font-semibold text-sm hover:bg-slate-700"
+          >
+            司機接單頁
+          </a>
+          <button
+            type="button"
+            onClick={fetchOrders}
+            className="px-4 py-2 rounded bg-amber-400 text-slate-950 font-semibold text-sm hover:bg-amber-300"
+          >
+            重新整理
+          </button>
+        </div>
+      </header>
+
+      {/* 統計維度切換與總計摘要 */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex gap-2">
+          <button
+            type="button"
+            onClick={() => setGroupMode('source')}
+            className={`px-3.5 py-1.5 rounded text-xs font-semibold border ${
+              groupMode === 'source'
+                ? 'bg-amber-400 text-slate-950 border-amber-400'
+                : 'bg-slate-900 text-slate-300 border-slate-800'
+            }`}
+          >
+            依「來源／特約店家」統計
+          </button>
+          <button
+            type="button"
+            onClick={() => setGroupMode('driver')}
+            className={`px-3.5 py-1.5 rounded text-xs font-semibold border ${
+              groupMode === 'driver'
+                ? 'bg-amber-400 text-slate-950 border-amber-400'
+                : 'bg-slate-900 text-slate-300 border-slate-800'
+            }`}
+          >
+            依「司機／車號」統計
+          </button>
+        </div>
+
+        <div className="text-sm text-slate-300">
+          已完成總單數：<span className="font-bold text-white">{grandCount}</span> 筆 ｜ 車資總計：
+          <span className="font-bold text-emerald-300">${grandFare}</span>
+        </div>
+      </div>
+
+      {/* 錯誤訊息顯示區 */}
+      {errorMsg && (
+        <div className="rounded border border-red-500/50 bg-red-950/50 text-red-200 p-4 text-sm">
+          {errorMsg}
+        </div>
+      )}
+
+      {/* 對帳統計表格區 */}
+      {loading ? (
+        <p className="text-slate-400 text-sm">載入對帳資料中...</p>
+      ) : rows.length === 0 ? (
+        <p className="text-slate-400 text-sm">目前尚無已下車（dropped_off）的對帳訂單</p>
+      ) : (
+        <div className="overflow-x-auto border border-slate-800 rounded-lg">
+          <table className="w-full text-left text-sm">
+            <thead className="bg-slate-900 text-slate-300">
+              <tr>
+                <th className="p-3">
+                  {groupMode === 'source' ? '來源／特約店家' : '指派司機／車號'}
+                </th>
+                <th className="p-3">完成單數</th>
+                <th className="p-3">車資合計</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-800">
+              {rows.map((r) => (
+                <tr key={r.name} className="hover:bg-slate-900/60">
+                  <td className="p-3 font-medium">{r.name}</td>
+                  <td className="p-3">{r.count} 筆</td>
+                  <td className="p-3 text-emerald-300 font-semibold">${r.totalFare}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </main>
+  );
+}

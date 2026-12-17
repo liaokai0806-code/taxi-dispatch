@@ -1,0 +1,23 @@
+@import "tailwindcss";
+
+@theme inline {
+  --font-sans: var(--font-geist-sans), "Microsoft JhengHei", "PingFang TC", sans-serif;
+  --font-mono: var(--font-geist-mono);
+}
+
+body {
+  background: #f4f1ea;
+  color: #18181b;
+  font-family: var(--font-sans);
+  -webkit-tap-highlight-color: transparent;
+}
+
+@layer components {
+  .input {
+    @apply h-12 w-full rounded-xl border border-zinc-200 bg-zinc-50 px-3.5 text-base text-zinc-900 outline-none transition placeholder:text-zinc-400 focus:border-amber-400 focus:bg-white focus:ring-4 focus:ring-amber-100;
+  }
+
+  .btn {
+    @apply inline-flex items-center justify-center gap-1.5 rounded-xl px-3.5 py-2 text-sm font-semibold transition active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50;
+  }
+}
