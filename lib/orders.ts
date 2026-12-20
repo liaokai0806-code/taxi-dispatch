@@ -2,7 +2,7 @@ import { DEFAULT_FLEET_CODE, type Fleet } from "@/lib/fleets";
 import { getSupabase } from "@/lib/supabase";
 
 export type OrderStatus = "pending" | "accepted" | "picked_up" | "completed" | "cancelled";
-export type PaymentType = "cash" | "senior_card";
+export type PaymentType = "cash" | "senior_card" | "card";
 
 export interface Order {
   id: string | number;
@@ -44,6 +44,7 @@ export const STATUS_LABELS: Record<OrderStatus, string> = {
 export const PAYMENT_LABELS: Record<PaymentType, string> = {
   cash: "現金",
   senior_card: "敬老愛心卡",
+  card: "刷卡／行動支付",
 };
 
 export const OPTIONAL_COLUMNS = [
@@ -183,7 +184,7 @@ export function normalizeOrder(row: Record<string, unknown>, schema: OrdersSchem
     fare: toNumber(row.fare),
     estimatedFare: toNumber(row.estimated_fare) ?? toNumber(row.fare),
     distanceKm: toNumber(row.distance_km),
-    paymentType: row.payment_type === "senior_card" ? "senior_card" : "cash",
+    paymentType: row.payment_type === "senior_card" || row.payment_type === "card" ? row.payment_type : "cash",
     subsidyAmount: toNumber(row.subsidy_amount) ?? 0,
     source: toText(row.source_channel) || "一般叫車",
     note: toText(row.note),
@@ -253,6 +254,7 @@ export interface NewOrderInput {
   passengerKey?: string;
   phone?: string;
   fareType?: string;
+  paymentType?: PaymentType;
 }
 
 export async function createOrder(fleet: Fleet, schema: OrdersSchema, input: NewOrderInput) {
@@ -278,6 +280,7 @@ export async function createOrder(fleet: Fleet, schema: OrdersSchema, input: New
   if (schema.has.distance_km) row.distance_km = input.distanceKm;
   if (schema.has.source_channel) row.source_channel = input.source;
   if (schema.has.note && input.note) row.note = input.note;
+  if (schema.has.payment_type) row.payment_type = input.paymentType ?? "cash";
   if (schema.has.line_user_id && input.lineUserId) row.line_user_id = input.lineUserId;
   if (schema.has.line_display_name && input.lineDisplayName) row.line_display_name = input.lineDisplayName;
 

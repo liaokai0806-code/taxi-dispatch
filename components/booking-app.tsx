@@ -4,6 +4,7 @@ import { useEffect, useState, useSyncExternalStore, type FormEvent, type ReactNo
 import {
   CarTaxiFront,
   Check,
+  Crosshair,
   LoaderCircle,
   MapPin,
   MessageCircle,
@@ -12,6 +13,7 @@ import {
   Phone,
   Plus,
 } from "lucide-react";
+import type { PaymentType } from "@/lib/orders";
 import { MeterFare } from "@/components/meter-fare";
 import { hydratePassenger, PassengerAddresses, PassengerHistory, PassengerSettings } from "@/components/passenger-panel";
 import { PlacePicker } from "@/components/place-picker";
@@ -20,7 +22,7 @@ import { ErrorBox, Loading, StatusBadge } from "@/components/ui";
 import { fareRate, pointDistanceKm, quoteTrip } from "@/src/lib/fare";
 import { DEFAULT_FLEET_CODE, lineHref, matchDriver, type Fleet } from "@/lib/fleets";
 import { formatCurrency, formatTime } from "@/lib/format";
-import { hasPoint, type GeoPlace } from "@/lib/geo";
+import { hasPoint, reversePlace, type GeoPlace } from "@/lib/geo";
 import { createOrder, fleetCanUseData, type Order, type OrderStatus } from "@/lib/orders";
 import { useFleet } from "@/lib/use-fleet";
 import { useLineUser } from "@/lib/use-line";
@@ -30,6 +32,16 @@ import { useSchema, useTrackedOrder } from "@/lib/use-orders";
 const DEFAULT_KM = 3;
 const lastOrderKey = (fleet: Fleet) => `taxi:last-order:${fleet.code}`;
 const emptyPlace: GeoPlace = { address: "", lat: null, lng: null };
+const SERVICE_TAGS = ["大件行李", "寵物友善", "無障礙", "嬰兒推車", "安靜不聊天", "需要收據"] as const;
+const PAYMENTS: { id: PaymentType; label: string }[] = [
+  { id: "cash", label: "現金" },
+  { id: "senior_card", label: "敬老愛心卡" },
+  { id: "card", label: "刷卡／行動支付" },
+];
+
+function mergeOrderNote(tags: string[], note: string) {
+  return [...tags, note.trim()].filter(Boolean).join("；");
+}
 
 function useStoredOrderId(fleet: Fleet) {
   const key = lastOrderKey(fleet);
@@ -63,6 +75,10 @@ function BookingView({ fleet, unknownCode, fromLine }: { fleet: Fleet; unknownCo
   const [pickup, setPickup] = useState<GeoPlace>(emptyPlace);
   const [dropoff, setDropoff] = useState<GeoPlace>(emptyPlace);
   const [note, setNote] = useState("");
+  const [needs, setNeeds] = useState<string[]>([]);
+  const [paymentType, setPaymentType] = useState<PaymentType>("cash");
+  const [locating, setLocating] = useState(false);
+  const [locateHint, setLocateHint] = useState<string | null>(null);
   const [tab, setTab] = useState<"book" | "addresses" | "history" | "settings">("book");
   const [picker, setPicker] = useState<"pickup" | "dropoff" | null>(null);
   const [profile, setProfile] = useState<PassengerProfile>({ displayName: "", phone: "", defaultNote: "" });
@@ -104,6 +120,44 @@ function BookingView({ fleet, unknownCode, fromLine }: { fleet: Fleet; unknownCo
     if (target === "pickup") setPickup(place);
     else setDropoff(place);
     setManualKm(null);
+    if (target === "pickup") setLocateHint(null);
+  }
+
+  function locatePickup() {
+    if (!navigator.geolocation) {
+      setLocateHint("這支手機無法定位。仍可手動輸入、搜尋，或點選花蓮快捷地標。");
+      return;
+    }
+    setLocating(true);
+    setLocateHint(null);
+    navigator.geolocation.getCurrentPosition(
+      (position) => {
+        const lat = position.coords.latitude;
+        const lng = position.coords.longitude;
+        void reversePlace(lat, lng)
+          .then((hit) => {
+            applyPlace("pickup", hit);
+            setPicker("pickup");
+          })
+          .catch(() => {
+            applyPlace("pickup", { address: pickup.address.trim() || `目前位置 ${lat.toFixed(5)}, ${lng.toFixed(5)}`, lat, lng });
+            setLocateHint("已取得座標，但地址反查失敗。仍可手動輸入、搜尋，或點選花蓮快捷地標。");
+            setPicker("pickup");
+          })
+          .finally(() => setLocating(false));
+      },
+      (error) => {
+        setLocating(false);
+        if (error.code === error.PERMISSION_DENIED) {
+          setLocateHint("定位被拒絕。仍可手動輸入、搜尋，或點選花蓮快捷地標。");
+        } else if (error.code === error.TIMEOUT) {
+          setLocateHint("定位逾時。仍可手動輸入、搜尋，或點選花蓮快捷地標。");
+        } else {
+          setLocateHint("目前無法取得定位。仍可手動輸入、搜尋，或點選花蓮快捷地標。");
+        }
+      },
+      { enableHighAccuracy: true, timeout: 8000 },
+    );
   }
 
   async function handleSubmit(event: FormEvent) {
@@ -121,7 +175,8 @@ function BookingView({ fleet, unknownCode, fromLine }: { fleet: Fleet; unknownCo
         dropoff: dropoff.address.trim(),
         estimatedFare: estimate.fare,
         distanceKm,
-        note: note.trim(),
+        note: mergeOrderNote(needs, note),
+        paymentType,
         source: viaLine ? "LINE 叫車" : "線上叫車",
         customerName: profile.displayName || line.profile?.displayName,
         lineUserId: line.profile?.userId,
@@ -137,6 +192,8 @@ function BookingView({ fleet, unknownCode, fromLine }: { fleet: Fleet; unknownCo
       setPickup(emptyPlace);
       setDropoff(emptyPlace);
       setNote(profile.defaultNote);
+      setNeeds([]);
+      setPaymentType("cash");
       setManualKm(null);
     } catch (err) {
       setFormError(err instanceof Error ? err.message : String(err));
@@ -240,6 +297,9 @@ function BookingView({ fleet, unknownCode, fromLine }: { fleet: Fleet; unknownCo
                 onPickSaved={(item) => applyPlace("pickup", { address: item.address, lat: item.lat ?? null, lng: item.lng ?? null })}
                 onPickLandmark={(name) => applyPlace("pickup", resolvePlace(name, fleet, addresses))}
                 onOpenMap={() => setPicker("pickup")}
+                onLocate={locatePickup}
+                locating={locating}
+                locateHint={locateHint}
               />
               <PlaceField
                 label="下車地點"
@@ -287,6 +347,41 @@ function BookingView({ fleet, unknownCode, fromLine }: { fleet: Fleet; unknownCo
             ) : (
               <p className="rounded-2xl bg-white px-4 py-3 text-sm text-zinc-500 shadow-sm">選好上車點與下車點後，會自動算出距離與預估車資。</p>
             )}
+
+            <section className="space-y-3 rounded-3xl bg-white p-4 shadow-sm">
+              <p className="text-sm font-medium text-zinc-600">服務需求（可複選）</p>
+              <div className="flex flex-wrap gap-2">
+                {SERVICE_TAGS.map((tag) => {
+                  const on = needs.includes(tag);
+                  return (
+                    <button
+                      key={tag}
+                      type="button"
+                      onClick={() => setNeeds((current) => (on ? current.filter((item) => item !== tag) : [...current, tag]))}
+                      className={`h-11 rounded-full px-4 text-sm font-semibold ${on ? "bg-zinc-900 text-white" : "bg-zinc-100 text-zinc-700"}`}
+                    >
+                      {tag}
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+
+            <section className="space-y-3 rounded-3xl bg-white p-4 shadow-sm">
+              <p className="text-sm font-medium text-zinc-600">支付方式</p>
+              <div className="grid gap-2">
+                {PAYMENTS.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setPaymentType(item.id)}
+                    className={`h-12 rounded-2xl text-base font-semibold ${paymentType === item.id ? "bg-amber-400 text-zinc-950" : "bg-zinc-100 text-zinc-700"}`}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+            </section>
 
             <section className="rounded-3xl bg-white p-4 shadow-sm">
               <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="備註（選填，例如：有行李）" className="input" />
@@ -367,6 +462,9 @@ function PlaceField({
   onPickSaved,
   onPickLandmark,
   onOpenMap,
+  onLocate,
+  locating,
+  locateHint,
 }: {
   label: string;
   tone: "pickup" | "dropoff";
@@ -377,13 +475,30 @@ function PlaceField({
   onPickSaved: (item: SavedAddress) => void;
   onPickLandmark: (value: string) => void;
   onOpenMap: () => void;
+  onLocate?: () => void;
+  locating?: boolean;
+  locateHint?: string | null;
 }) {
   const dot = tone === "pickup" ? "text-emerald-600" : "text-rose-600";
   return (
     <div>
       <Field icon={<MapPin className={`size-5 ${dot}`} />} label={label}>
-        <input value={place.address} onChange={(e) => onChange(e.target.value)} placeholder="輸入地址，或用地圖／地標選擇" className="input" />
+        <div className="flex gap-2">
+          <input value={place.address} onChange={(e) => onChange(e.target.value)} placeholder="輸入地址，或用地圖／地標選擇" className="input" />
+          {onLocate ? (
+            <button
+              type="button"
+              onClick={onLocate}
+              disabled={locating}
+              className="flex h-12 shrink-0 items-center gap-1 rounded-xl bg-emerald-600 px-3 text-sm font-semibold text-white disabled:opacity-60"
+            >
+              {locating ? <LoaderCircle className="size-4 animate-spin" /> : <Crosshair className="size-4" />}
+              定位
+            </button>
+          ) : null}
+        </div>
       </Field>
+      {locateHint ? <p className="mt-2 rounded-2xl bg-amber-50 p-3 text-sm text-amber-950">{locateHint}</p> : null}
       <button type="button" onClick={onOpenMap} className="mt-2 h-11 w-full rounded-xl bg-sky-50 text-sm font-semibold text-sky-900">
         地圖搜尋或點選{label}
       </button>
