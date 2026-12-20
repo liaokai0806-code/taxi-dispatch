@@ -13,12 +13,14 @@ import {
   Plus,
 } from "lucide-react";
 import { MeterFare } from "@/components/meter-fare";
-import { hydratePassenger, PassengerHistory, PassengerSettings } from "@/components/passenger-panel";
+import { hydratePassenger, PassengerAddresses, PassengerHistory, PassengerSettings } from "@/components/passenger-panel";
+import { PlacePicker } from "@/components/place-picker";
 import { RoleSwitch } from "@/components/role-switch";
 import { ErrorBox, Loading, StatusBadge } from "@/components/ui";
-import { fareRate, landmarkDistanceKm, quoteTrip } from "@/src/lib/fare";
+import { fareRate, pointDistanceKm, quoteTrip } from "@/src/lib/fare";
 import { DEFAULT_FLEET_CODE, lineHref, matchDriver, type Fleet } from "@/lib/fleets";
 import { formatCurrency, formatTime } from "@/lib/format";
+import { hasPoint, type GeoPlace } from "@/lib/geo";
 import { createOrder, fleetCanUseData, type Order, type OrderStatus } from "@/lib/orders";
 import { useFleet } from "@/lib/use-fleet";
 import { useLineUser } from "@/lib/use-line";
@@ -27,6 +29,7 @@ import { useSchema, useTrackedOrder } from "@/lib/use-orders";
 
 const DEFAULT_KM = 3;
 const lastOrderKey = (fleet: Fleet) => `taxi:last-order:${fleet.code}`;
+const emptyPlace: GeoPlace = { address: "", lat: null, lng: null };
 
 function useStoredOrderId(fleet: Fleet) {
   const key = lastOrderKey(fleet);
@@ -35,6 +38,16 @@ function useStoredOrderId(fleet: Fleet) {
     () => window.localStorage.getItem(key) || null,
     () => null,
   );
+}
+
+function resolvePlace(text: string, fleet: Fleet, addresses: SavedAddress[]): GeoPlace {
+  const address = text.trim();
+  if (!address) return emptyPlace;
+  const mark = fleet.landmarks.find((item) => item.name === address);
+  if (mark) return { address: mark.name, lat: mark.lat, lng: mark.lng };
+  const saved = addresses.find((item) => item.address === address || item.label === address);
+  if (saved) return { address: saved.address, lat: saved.lat ?? null, lng: saved.lng ?? null };
+  return { address, lat: null, lng: null };
 }
 
 export function BookingApp({ defaultFleetCode = DEFAULT_FLEET_CODE }: { defaultFleetCode?: string }) {
@@ -47,10 +60,11 @@ function BookingView({ fleet, unknownCode, fromLine }: { fleet: Fleet; unknownCo
   const line = useLineUser();
   const viaLine = fromLine || line.inClient || Boolean(line.profile);
 
-  const [pickup, setPickup] = useState("");
-  const [dropoff, setDropoff] = useState("");
+  const [pickup, setPickup] = useState<GeoPlace>(emptyPlace);
+  const [dropoff, setDropoff] = useState<GeoPlace>(emptyPlace);
   const [note, setNote] = useState("");
-  const [tab, setTab] = useState<"book" | "history" | "settings">("book");
+  const [tab, setTab] = useState<"book" | "addresses" | "history" | "settings">("book");
+  const [picker, setPicker] = useState<"pickup" | "dropoff" | null>(null);
   const [profile, setProfile] = useState<PassengerProfile>({ displayName: "", phone: "", defaultNote: "" });
   const [addresses, setAddresses] = useState<SavedAddress[]>([]);
   const [pKey, setPKey] = useState("");
@@ -66,9 +80,8 @@ function BookingView({ fleet, unknownCode, fromLine }: { fleet: Fleet; unknownCo
   const current = tracked ?? (created && String(created.id) === trackingId ? created : null);
 
   const bookingClosed = schema != null && !fleetCanUseData(fleet, schema);
-  const pickupMark = fleet.landmarks.find((mark) => mark.name === pickup.trim());
-  const dropoffMark = fleet.landmarks.find((mark) => mark.name === dropoff.trim());
-  const autoKm = pickupMark && dropoffMark && pickupMark !== dropoffMark ? landmarkDistanceKm(pickupMark, dropoffMark) : null;
+  const bothChosen = Boolean(pickup.address.trim() && dropoff.address.trim());
+  const autoKm = hasPoint(pickup) && hasPoint(dropoff) && pickup.address !== dropoff.address ? pointDistanceKm(pickup, dropoff) : null;
   const distanceKm = manualKm ?? autoKm ?? DEFAULT_KM;
   const estimate = quoteTrip(fleet.fare, distanceKm, pricedAt);
 
@@ -87,9 +100,9 @@ function BookingView({ fleet, unknownCode, fromLine }: { fleet: Fleet; unknownCo
     setManualKm(Math.min(80, Math.max(1, Math.round((distanceKm + delta) * 10) / 10)));
   }
 
-  function pickLandmark(target: "pickup" | "dropoff", value: string) {
-    if (target === "pickup") setPickup(value);
-    else setDropoff(value);
+  function applyPlace(target: "pickup" | "dropoff", place: GeoPlace) {
+    if (target === "pickup") setPickup(place);
+    else setDropoff(place);
     setManualKm(null);
   }
 
@@ -97,15 +110,15 @@ function BookingView({ fleet, unknownCode, fromLine }: { fleet: Fleet; unknownCo
     event.preventDefault();
     setFormError(null);
 
-    if (!pickup.trim()) return setFormError("請填寫上車地點。");
-    if (dropoff.trim() && pickup.trim() === dropoff.trim()) return setFormError("上車與下車地點不能相同。");
+    if (!pickup.address.trim()) return setFormError("請填寫上車地點。");
+    if (dropoff.address.trim() && pickup.address.trim() === dropoff.address.trim()) return setFormError("上車與下車地點不能相同。");
     if (!schema) return setFormError(schemaError ?? "正在連線資料庫，請稍候再送出。");
 
     setSubmitting(true);
     try {
       const order = await createOrder(fleet, schema, {
-        pickup: pickup.trim(),
-        dropoff: dropoff.trim(),
+        pickup: pickup.address.trim(),
+        dropoff: dropoff.address.trim(),
         estimatedFare: estimate.fare,
         distanceKm,
         note: note.trim(),
@@ -121,8 +134,8 @@ function BookingView({ fleet, unknownCode, fromLine }: { fleet: Fleet; unknownCo
       window.localStorage.setItem(lastOrderKey(fleet), String(order.id));
       setCreated(order);
       setOverrideId(String(order.id));
-      setPickup("");
-      setDropoff("");
+      setPickup(emptyPlace);
+      setDropoff(emptyPlace);
       setNote(profile.defaultNote);
       setManualKm(null);
     } catch (err) {
@@ -140,7 +153,7 @@ function BookingView({ fleet, unknownCode, fromLine }: { fleet: Fleet; unknownCo
   }
 
   return (
-    <div className="min-h-screen bg-[#f4f1ea] pb-44">
+    <div className="min-h-screen bg-[#f4f1ea] pb-56">
       <header className="bg-[#1c1915] px-4 pt-5 pb-8 text-white">
         <div className="mx-auto flex max-w-md items-center gap-3">
           <span className="grid size-11 place-items-center rounded-2xl" style={{ backgroundColor: fleet.brandColor }}>
@@ -183,22 +196,23 @@ function BookingView({ fleet, unknownCode, fromLine }: { fleet: Fleet; unknownCo
             phone={profile.phone}
             onRepeat={(order) => {
               startNewBooking();
-              setPickup(order.pickup);
-              setDropoff(order.dropoff === "未填下車地點" ? "" : order.dropoff);
+              setPickup(resolvePlace(order.pickup, fleet, addresses));
+              setDropoff(resolvePlace(order.dropoff === "未填下車地點" ? "" : order.dropoff, fleet, addresses));
+              setManualKm(null);
               setTab("book");
             }}
           />
+        ) : tab === "addresses" ? (
+          <PassengerAddresses fleet={fleet} passengerKey={pKey} addresses={addresses} onAddresses={setAddresses} />
         ) : tab === "settings" ? (
           <PassengerSettings
             fleet={fleet}
             passengerKey={pKey}
             profile={profile}
-            addresses={addresses}
             onProfile={(next) => {
               setProfile(next);
               setNote((current) => current || next.defaultNote);
             }}
-            onAddresses={setAddresses}
           />
         ) : current ? (
           <TrackingCard order={current} fleet={fleet} onNew={startNewBooking} />
@@ -213,67 +227,69 @@ function BookingView({ fleet, unknownCode, fromLine }: { fleet: Fleet; unknownCo
         ) : (
           <form onSubmit={handleSubmit} className="space-y-4">
             <section className="space-y-4 rounded-3xl bg-white p-4 shadow-sm">
-              {addresses.length ? (
-                <div className="flex flex-wrap gap-2">
-                  {addresses.map((item) => (
-                    <button key={`up-${item.id}`} type="button" onClick={() => pickLandmark("pickup", item.address)} className="rounded-full bg-emerald-50 px-3 py-2 text-sm text-emerald-900">
-                      上車 {item.label}
-                    </button>
-                  ))}
-                </div>
-              ) : null}
-              <LocationField
+              <PlaceField
                 label="上車地點"
                 tone="pickup"
-                value={pickup}
-                onChange={(value) => {
-                  setPickup(value);
+                place={pickup}
+                addresses={addresses}
+                landmarks={fleet.landmarks.map((mark) => mark.name)}
+                onChange={(address) => {
+                  setPickup(resolvePlace(address, fleet, addresses));
                   setManualKm(null);
                 }}
-                landmarks={fleet.landmarks.map((mark) => mark.name)}
-                onPick={(value) => pickLandmark("pickup", value)}
+                onPickSaved={(item) => applyPlace("pickup", { address: item.address, lat: item.lat ?? null, lng: item.lng ?? null })}
+                onPickLandmark={(name) => applyPlace("pickup", resolvePlace(name, fleet, addresses))}
+                onOpenMap={() => setPicker("pickup")}
               />
-              {addresses.length ? (
-                <div className="flex flex-wrap gap-2">
-                  {addresses.map((item) => (
-                    <button key={`down-${item.id}`} type="button" onClick={() => pickLandmark("dropoff", item.address)} className="rounded-full bg-rose-50 px-3 py-2 text-sm text-rose-900">
-                      下車 {item.label}
-                    </button>
-                  ))}
-                </div>
-              ) : null}
-              <LocationField
+              <PlaceField
                 label="下車地點"
                 tone="dropoff"
-                value={dropoff}
-                onChange={(value) => {
-                  setDropoff(value);
+                place={dropoff}
+                addresses={addresses}
+                landmarks={fleet.landmarks.map((mark) => mark.name)}
+                onChange={(address) => {
+                  setDropoff(resolvePlace(address, fleet, addresses));
                   setManualKm(null);
                 }}
-                landmarks={fleet.landmarks.map((mark) => mark.name)}
-                onPick={(value) => pickLandmark("dropoff", value)}
+                onPickSaved={(item) => applyPlace("dropoff", { address: item.address, lat: item.lat ?? null, lng: item.lng ?? null })}
+                onPickLandmark={(name) => applyPlace("dropoff", resolvePlace(name, fleet, addresses))}
+                onOpenMap={() => setPicker("dropoff")}
               />
-              <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="備註（選填，例如：有行李）" className="input" />
             </section>
 
-            <section className="rounded-3xl bg-zinc-900 p-4 text-white shadow-sm">
-              <div className="flex items-start justify-between gap-3">
-                <MeterFare
-                  tone="dark"
-                  quote={estimate}
-                  amount={estimate.fare}
-                  note={manualKm != null ? "依你調整的里程試算" : autoKm != null ? "依兩個地標的距離估算" : "尚未選擇兩個地標，先以 3 公里試算，可用 ＋／－ 調整"}
-                />
-                <div className="flex items-center gap-2 pt-1">
-                  <button type="button" onClick={() => adjustKm(-0.5)} className="grid size-9 place-items-center rounded-full bg-white/10" aria-label="減少里程">
-                    <Minus className="size-4" />
-                  </button>
-                  <span className="w-16 text-center text-sm">{distanceKm.toFixed(1)} 公里</span>
-                  <button type="button" onClick={() => adjustKm(0.5)} className="grid size-9 place-items-center rounded-full bg-white/10" aria-label="增加里程">
-                    <Plus className="size-4" />
-                  </button>
+            {bothChosen ? (
+              <section className="rounded-3xl bg-zinc-900 p-4 text-white shadow-sm">
+                <p className="text-sm text-amber-200">約 {distanceKm.toFixed(1)} 公里</p>
+                <div className="mt-2">
+                  <MeterFare
+                    tone="dark"
+                    quote={estimate}
+                    amount={estimate.fare}
+                    note={
+                      manualKm != null
+                        ? "依你調整的里程試算"
+                        : autoKm != null
+                          ? "依上下車座標自動估算"
+                          : "尚未取得完整座標，先以 3 公里試算，可用 ＋／－ 調整"
+                    }
+                  />
+                  <div className="mt-3 flex items-center justify-center gap-3">
+                    <button type="button" onClick={() => adjustKm(-0.5)} className="grid size-11 place-items-center rounded-full bg-white/10" aria-label="減少里程">
+                      <Minus className="size-4" />
+                    </button>
+                    <span className="w-20 text-center text-sm">{distanceKm.toFixed(1)} 公里</span>
+                    <button type="button" onClick={() => adjustKm(0.5)} className="grid size-11 place-items-center rounded-full bg-white/10" aria-label="增加里程">
+                      <Plus className="size-4" />
+                    </button>
+                  </div>
                 </div>
-              </div>
+              </section>
+            ) : (
+              <p className="rounded-2xl bg-white px-4 py-3 text-sm text-zinc-500 shadow-sm">選好上車點與下車點後，會自動算出距離與預估車資。</p>
+            )}
+
+            <section className="rounded-3xl bg-white p-4 shadow-sm">
+              <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="備註（選填，例如：有行李）" className="input" />
             </section>
 
             {formError ? <ErrorBox message={formError} /> : null}
@@ -291,18 +307,20 @@ function BookingView({ fleet, unknownCode, fromLine }: { fleet: Fleet; unknownCo
           </form>
         )}
       </main>
-      <nav className="fixed inset-x-0 bottom-0 z-20 border-t border-zinc-200 bg-white px-3 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
-        <div className="mx-auto grid max-w-md grid-cols-3 gap-1">
+      <nav className="fixed inset-x-0 bottom-0 z-20 border-t border-zinc-200 bg-white px-2 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
+        <div className="mx-auto grid max-w-md grid-cols-4 gap-1">
           {(
             [
-              ["book", "我要叫車"],
-              ["history", "叫車紀錄"],
-              ["settings", "設定"],
+              ["book", "叫車", "我要叫車"],
+              ["addresses", "地址", "常用地址"],
+              ["history", "紀錄", "叫車紀錄"],
+              ["settings", "設定", "設定"],
             ] as const
-          ).map(([key, label]) => (
+          ).map(([key, label, name]) => (
             <button
               key={key}
               type="button"
+              aria-label={name}
               onClick={() => setTab(key)}
               className={`h-12 rounded-xl text-sm font-semibold ${tab === key ? "bg-zinc-900 text-white" : "text-zinc-600"}`}
             >
@@ -311,6 +329,18 @@ function BookingView({ fleet, unknownCode, fromLine }: { fleet: Fleet; unknownCo
           ))}
         </div>
       </nav>
+      {picker ? (
+        <PlacePicker
+          title={picker === "pickup" ? "選擇上車點" : "選擇下車點"}
+          landmarks={fleet.landmarks}
+          initial={picker === "pickup" ? pickup : dropoff}
+          onClose={() => setPicker(null)}
+          onConfirm={(place) => {
+            applyPlace(picker, place);
+            setPicker(null);
+          }}
+        />
+      ) : null}
     </div>
   );
 }
@@ -327,35 +357,61 @@ function Field({ icon, label, children }: { icon: ReactNode; label: string; chil
   );
 }
 
-function LocationField({
+function PlaceField({
   label,
   tone,
-  value,
-  onChange,
+  place,
+  addresses,
   landmarks,
-  onPick,
+  onChange,
+  onPickSaved,
+  onPickLandmark,
+  onOpenMap,
 }: {
   label: string;
   tone: "pickup" | "dropoff";
-  value: string;
-  onChange: (value: string) => void;
+  place: GeoPlace;
+  addresses: SavedAddress[];
   landmarks: string[];
-  onPick: (value: string) => void;
+  onChange: (value: string) => void;
+  onPickSaved: (item: SavedAddress) => void;
+  onPickLandmark: (value: string) => void;
+  onOpenMap: () => void;
 }) {
   const dot = tone === "pickup" ? "text-emerald-600" : "text-rose-600";
   return (
     <div>
       <Field icon={<MapPin className={`size-5 ${dot}`} />} label={label}>
-        <input value={value} onChange={(e) => onChange(e.target.value)} placeholder="輸入地址或點選下方地標" className="input" />
+        <input value={place.address} onChange={(e) => onChange(e.target.value)} placeholder="輸入地址，或用地圖／地標選擇" className="input" />
       </Field>
+      <button type="button" onClick={onOpenMap} className="mt-2 h-11 w-full rounded-xl bg-sky-50 text-sm font-semibold text-sky-900">
+        地圖搜尋或點選{label}
+      </button>
+      {place.address && !hasPoint(place) ? (
+        <p className="mt-2 text-xs text-amber-800">這個地址還沒有座標。可改用地圖選點，或稍後用公里數微調。</p>
+      ) : null}
+      {place.lat != null && place.lng != null ? (
+        <p className="mt-2 text-xs text-zinc-400">
+          座標 {place.lat.toFixed(5)}, {place.lng.toFixed(5)}
+        </p>
+      ) : null}
+      {addresses.length ? (
+        <div className="mt-2 flex flex-wrap gap-2">
+          {addresses.map((item) => (
+            <button key={`${tone}-${item.id}`} type="button" onClick={() => onPickSaved(item)} className="rounded-full bg-amber-50 px-3 py-2 text-sm text-amber-950">
+              {item.label}
+            </button>
+          ))}
+        </div>
+      ) : null}
       <div className="mt-2 flex flex-wrap gap-2">
         {landmarks.map((mark) => (
           <button
             key={mark}
             type="button"
-            onClick={() => onPick(mark)}
+            onClick={() => onPickLandmark(mark)}
             className={`shrink-0 rounded-full px-3 py-2 text-sm ring-1 transition ${
-              value === mark ? "bg-zinc-900 text-white ring-zinc-900" : "bg-zinc-50 text-zinc-700 ring-zinc-200 active:bg-zinc-100"
+              place.address === mark ? "bg-zinc-900 text-white ring-zinc-900" : "bg-zinc-50 text-zinc-700 ring-zinc-200 active:bg-zinc-100"
             }`}
           >
             {mark}

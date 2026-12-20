@@ -59,6 +59,10 @@ export function landmarkDistanceKm(a: Landmark, b: Landmark) {
   return Math.max(0.1, roundHalfUp(routeMeters(a, b) / 100) / 10);
 }
 
+export function pointDistanceKm(a: { lat: number; lng: number }, b: { lat: number; lng: number }) {
+  return landmarkDistanceKm({ name: "", lat: a.lat, lng: a.lng }, { name: "", lat: b.lat, lng: b.lng });
+}
+
 function routeMeters(a: Landmark, b: Landmark) {
   const toRad = (deg: number) => (deg * Math.PI) / 180;
   const dLat = toRad(b.lat - a.lat);

@@ -10,6 +10,8 @@ export interface SavedAddress {
   id: string;
   label: string;
   address: string;
+  lat?: number | null;
+  lng?: number | null;
 }
 
 const emptyProfile: PassengerProfile = { displayName: "", phone: "", defaultNote: "" };
@@ -92,7 +94,28 @@ export async function saveProfile(fleet: string, key: string, profile: Passenger
   if (error && !/does not exist|schema cache|passenger_profiles/i.test(error.message)) throw new Error(error.message);
 }
 
+function readLocalAddresses(fleet: string, key: string): SavedAddress[] {
+  try {
+    const saved = JSON.parse(window.localStorage.getItem(addressKey(fleet, key)) ?? "[]") as SavedAddress[];
+    return Array.isArray(saved) ? saved : [];
+  } catch {
+    return [];
+  }
+}
+
+function withLocalPoints(rows: SavedAddress[], local: SavedAddress[]) {
+  return rows.map((row) => {
+    const match = local.find((item) => item.id === row.id || (item.label === row.label && item.address === row.address));
+    return {
+      ...row,
+      lat: row.lat ?? match?.lat ?? null,
+      lng: row.lng ?? match?.lng ?? null,
+    };
+  });
+}
+
 export async function loadAddresses(fleet: string, key: string): Promise<SavedAddress[]> {
+  const local = readLocalAddresses(fleet, key);
   const { data, error } = await getSupabase()
     .from("saved_addresses")
     .select("id,label,address")
@@ -100,14 +123,13 @@ export async function loadAddresses(fleet: string, key: string): Promise<SavedAd
     .eq("passenger_key", key)
     .order("id");
   if (!error && data) {
-    return data.map((row) => ({ id: String(row.id), label: String(row.label ?? ""), address: String(row.address ?? "") }));
+    if (!data.length && local.length) return local;
+    return withLocalPoints(
+      data.map((row) => ({ id: String(row.id), label: String(row.label ?? ""), address: String(row.address ?? "") })),
+      local,
+    );
   }
-  try {
-    const saved = JSON.parse(window.localStorage.getItem(addressKey(fleet, key)) ?? "[]") as SavedAddress[];
-    return Array.isArray(saved) ? saved : [];
-  } catch {
-    return [];
-  }
+  return local;
 }
 
 export async function saveAddresses(fleet: string, key: string, addresses: SavedAddress[]) {

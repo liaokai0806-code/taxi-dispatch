@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { PlacePicker } from "@/components/place-picker";
 import { StatusBadge } from "@/components/ui";
 import { driverSummary, type Fleet } from "@/lib/fleets";
 import { formatCurrency, formatDateTime } from "@/lib/format";
@@ -14,6 +15,7 @@ import {
   type PassengerProfile,
   type SavedAddress,
 } from "@/lib/passenger";
+import type { GeoPlace } from "@/lib/geo";
 
 export function PassengerHistory({
   fleet,
@@ -91,21 +93,14 @@ export function PassengerSettings({
   fleet,
   passengerKey,
   profile,
-  addresses,
   onProfile,
-  onAddresses,
 }: {
   fleet: Fleet;
   passengerKey: string;
   profile: PassengerProfile;
-  addresses: SavedAddress[];
   onProfile: (profile: PassengerProfile) => void;
-  onAddresses: (addresses: SavedAddress[]) => void;
 }) {
   const [draft, setDraft] = useState(profile);
-  const [label, setLabel] = useState("");
-  const [address, setAddress] = useState("");
-  const [editing, setEditing] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
 
   useEffect(() => setDraft(profile), [profile]);
@@ -116,22 +111,58 @@ export function PassengerSettings({
     setMessage("設定已儲存");
   }
 
+  return (
+    <section className="space-y-3 rounded-2xl bg-white p-4 shadow-sm">
+      <h2 className="font-semibold">個人設定</h2>
+      <input className="input h-12" placeholder="預設稱呼" value={draft.displayName} onChange={(e) => setDraft({ ...draft, displayName: e.target.value })} />
+      <input className="input h-12" placeholder="聯絡電話（選填）" value={draft.phone} onChange={(e) => setDraft({ ...draft, phone: e.target.value })} />
+      <input className="input h-12" placeholder="預設乘車備註" value={draft.defaultNote} onChange={(e) => setDraft({ ...draft, defaultNote: e.target.value })} />
+      <button type="button" onClick={() => void persistProfile().catch((err: Error) => setMessage(err.message))} className="h-12 w-full rounded-2xl bg-zinc-900 font-semibold text-white">
+        儲存設定
+      </button>
+      {message ? <p className="text-center text-sm text-zinc-600">{message}</p> : null}
+    </section>
+  );
+}
+
+export function PassengerAddresses({
+  fleet,
+  passengerKey,
+  addresses,
+  onAddresses,
+}: {
+  fleet: Fleet;
+  passengerKey: string;
+  addresses: SavedAddress[];
+  onAddresses: (addresses: SavedAddress[]) => void;
+}) {
+  const [label, setLabel] = useState("");
+  const [place, setPlace] = useState<GeoPlace>({ address: "", lat: null, lng: null });
+  const [editing, setEditing] = useState<string | null>(null);
+  const [picking, setPicking] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+
   async function persistAddresses(next: SavedAddress[]) {
     await saveAddresses(fleet.code, passengerKey, next);
     onAddresses(next);
   }
 
   async function saveAddress() {
-    if (!label.trim() || !address.trim()) {
+    if (!label.trim() || !place.address.trim()) {
       setMessage("請填標籤和地址");
       return;
     }
-    const next = editing
-      ? addresses.map((item) => (item.id === editing ? { ...item, label: label.trim(), address: address.trim() } : item))
-      : [...addresses, { id: crypto.randomUUID(), label: label.trim(), address: address.trim() }];
+    const nextItem: SavedAddress = {
+      id: editing ?? crypto.randomUUID(),
+      label: label.trim(),
+      address: place.address.trim(),
+      lat: place.lat,
+      lng: place.lng,
+    };
+    const next = editing ? addresses.map((item) => (item.id === editing ? nextItem : item)) : [...addresses, nextItem];
     await persistAddresses(next);
     setLabel("");
-    setAddress("");
+    setPlace({ address: "", lat: null, lng: null });
     setEditing(null);
     setMessage("常用地址已儲存");
   }
@@ -139,23 +170,19 @@ export function PassengerSettings({
   return (
     <div className="space-y-4">
       <section className="space-y-3 rounded-2xl bg-white p-4 shadow-sm">
-        <h2 className="font-semibold">個人設定</h2>
-        <input className="input h-12" placeholder="預設稱呼" value={draft.displayName} onChange={(e) => setDraft({ ...draft, displayName: e.target.value })} />
-        <input className="input h-12" placeholder="聯絡電話（選填）" value={draft.phone} onChange={(e) => setDraft({ ...draft, phone: e.target.value })} />
-        <input className="input h-12" placeholder="預設乘車備註" value={draft.defaultNote} onChange={(e) => setDraft({ ...draft, defaultNote: e.target.value })} />
-        <button type="button" onClick={() => void persistProfile().catch((err: Error) => setMessage(err.message))} className="h-12 w-full rounded-2xl bg-zinc-900 font-semibold text-white">
-          儲存設定
-        </button>
-      </section>
-
-      <section className="space-y-3 rounded-2xl bg-white p-4 shadow-sm">
         <h2 className="font-semibold">常用地址</h2>
+        <p className="text-sm text-zinc-500">新增或編輯時可用地圖搜尋、點選，也保留花蓮快捷地標。</p>
         <ul className="space-y-2">
           {addresses.map((item) => (
             <li key={item.id} className="flex items-center justify-between gap-2 rounded-xl bg-zinc-50 p-3 text-sm">
               <span>
                 <b>{item.label}</b>
                 <span className="mt-0.5 block text-zinc-500">{item.address}</span>
+                {item.lat != null && item.lng != null ? (
+                  <span className="mt-0.5 block text-xs text-zinc-400">
+                    {item.lat.toFixed(5)}, {item.lng.toFixed(5)}
+                  </span>
+                ) : null}
               </span>
               <span className="flex shrink-0 gap-2 text-xs">
                 <button
@@ -164,7 +191,7 @@ export function PassengerSettings({
                   onClick={() => {
                     setEditing(item.id);
                     setLabel(item.label);
-                    setAddress(item.address);
+                    setPlace({ address: item.address, lat: item.lat ?? null, lng: item.lng ?? null });
                   }}
                 >
                   編輯
@@ -177,12 +204,36 @@ export function PassengerSettings({
           ))}
         </ul>
         <input className="input h-12" placeholder="標籤，例如：住家" value={label} onChange={(e) => setLabel(e.target.value)} />
-        <input className="input h-12" placeholder="地址或地標" value={address} onChange={(e) => setAddress(e.target.value)} />
+        <input
+          className="input h-12"
+          placeholder="地址或地標，也可手動輸入"
+          value={place.address}
+          onChange={(e) => setPlace({ address: e.target.value, lat: null, lng: null })}
+        />
+        <button type="button" onClick={() => setPicking(true)} className="h-12 w-full rounded-2xl bg-sky-50 font-semibold text-sky-900">
+          用地圖搜尋或點選
+        </button>
+        {place.address && (place.lat == null || place.lng == null) ? (
+          <p className="text-sm text-amber-800">目前只有地址文字。地圖搜尋或定位失敗時，仍可先儲存，之後再補座標。</p>
+        ) : null}
         <button type="button" onClick={() => void saveAddress().catch((err: Error) => setMessage(err.message))} className="h-12 w-full rounded-2xl bg-amber-400 font-bold text-zinc-950">
           {editing ? "更新地址" : "新增地址"}
         </button>
       </section>
       {message ? <p className="text-center text-sm text-zinc-600">{message}</p> : null}
+      {picking ? (
+        <PlacePicker
+          title={editing ? "編輯常用地址" : "新增常用地址"}
+          landmarks={fleet.landmarks}
+          initial={place}
+          onClose={() => setPicking(false)}
+          onConfirm={(next) => {
+            setPlace(next);
+            setPicking(false);
+            setMessage(null);
+          }}
+        />
+      ) : null}
     </div>
   );
 }
