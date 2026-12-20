@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { Car, CircleCheck, CircleDollarSign, ClipboardList, Clock, LoaderCircle, Send, X } from "lucide-react";
 import { DriverManager } from "@/components/driver-manager";
+import { SettlementPanel } from "@/components/settlement-panel";
 import { RoleHeader } from "@/components/role-header";
 import { ErrorBox, Loading, RealtimeIndicator, SchemaNotice, StatCard, StatusBadge } from "@/components/ui";
 import { driverSummary, isActiveDriver, matchDriver, packDriver, planLabel, type DriverProfile, type Fleet } from "@/lib/fleets";
@@ -22,7 +23,7 @@ export function AdminApp() {
   const { orders, setOrders, schema, loading, error, realtime, freshIds, reload } = useLiveOrders(fleet, range);
   const roster = useDrivers(fleet);
   const now = useNow();
-  const [page, setPage] = useState<"orders" | "drivers">("orders");
+  const [page, setPage] = useState<"orders" | "drivers" | "settlement">("orders");
   const [filter, setFilter] = useState<Filter>("all");
   const [busyId, setBusyId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -54,11 +55,12 @@ export function AdminApp() {
       <div className="mx-auto max-w-6xl space-y-5 px-4 py-5">
       {unknownCode ? <ErrorBox message={`找不到車行代碼「${unknownCode}」，已改為 ${fleet.name}。`} /> : null}
       <SchemaNotice schema={schema} need={["status", "driver_info", "passenger_phone"]} />
-      <div className="grid grid-cols-2 gap-1 rounded-2xl bg-white p-1 shadow-sm">
+      <div className="grid grid-cols-3 gap-1 rounded-2xl bg-white p-1 shadow-sm">
         {(
           [
             ["orders", "訂單"],
             ["drivers", "司機管理"],
+            ["settlement", "方案月結帳表"],
           ] as const
         ).map(([key, label]) => (
           <button
@@ -74,6 +76,7 @@ export function AdminApp() {
       {page === "drivers" ? (
         <DriverManager fleet={fleet} drivers={roster.drivers} storage={roster.storage} onSave={roster.upsert} />
       ) : null}
+      {page === "settlement" ? <SettlementPanel fleet={fleet} drivers={roster.drivers} /> : null}
       {error ? <ErrorBox message={error} /> : null}
       {actionError ? <ErrorBox message={actionError} /> : null}
 

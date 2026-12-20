@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useSyncExternalStore, type FormEvent, type ReactNode } from "react";
+import { useEffect, useState, useSyncExternalStore, type FormEvent, type ReactNode } from "react";
 import {
   CarTaxiFront,
   Check,
@@ -13,6 +13,7 @@ import {
   Plus,
 } from "lucide-react";
 import { MeterFare } from "@/components/meter-fare";
+import { hydratePassenger, PassengerHistory, PassengerSettings } from "@/components/passenger-panel";
 import { RoleSwitch } from "@/components/role-switch";
 import { ErrorBox, Loading, StatusBadge } from "@/components/ui";
 import { fareRate, landmarkDistanceKm, quoteTrip } from "@/src/lib/fare";
@@ -21,6 +22,7 @@ import { formatCurrency, formatTime } from "@/lib/format";
 import { createOrder, fleetCanUseData, type Order, type OrderStatus } from "@/lib/orders";
 import { useFleet } from "@/lib/use-fleet";
 import { useLineUser } from "@/lib/use-line";
+import { passengerKey, rememberOrder, type PassengerProfile, type SavedAddress } from "@/lib/passenger";
 import { useSchema, useTrackedOrder } from "@/lib/use-orders";
 
 const DEFAULT_KM = 3;
@@ -48,6 +50,10 @@ function BookingView({ fleet, unknownCode, fromLine }: { fleet: Fleet; unknownCo
   const [pickup, setPickup] = useState("");
   const [dropoff, setDropoff] = useState("");
   const [note, setNote] = useState("");
+  const [tab, setTab] = useState<"book" | "history" | "settings">("book");
+  const [profile, setProfile] = useState<PassengerProfile>({ displayName: "", phone: "", defaultNote: "" });
+  const [addresses, setAddresses] = useState<SavedAddress[]>([]);
+  const [pKey, setPKey] = useState("");
   const [manualKm, setManualKm] = useState<number | null>(null);
   const [pricedAt] = useState(() => new Date());
   const [submitting, setSubmitting] = useState(false);
@@ -65,6 +71,17 @@ function BookingView({ fleet, unknownCode, fromLine }: { fleet: Fleet; unknownCo
   const autoKm = pickupMark && dropoffMark && pickupMark !== dropoffMark ? landmarkDistanceKm(pickupMark, dropoffMark) : null;
   const distanceKm = manualKm ?? autoKm ?? DEFAULT_KM;
   const estimate = quoteTrip(fleet.fare, distanceKm, pricedAt);
+
+  useEffect(() => {
+    if (!line.ready) return;
+    const key = passengerKey(line.profile?.userId, profile.phone);
+    setPKey(key);
+    void hydratePassenger(fleet.code, key).then(({ profile: next, addresses: list }) => {
+      setProfile(next);
+      setAddresses(list);
+      setNote((current) => current || next.defaultNote);
+    });
+  }, [fleet.code, line.ready, line.profile?.userId, profile.phone]);
 
   function adjustKm(delta: number) {
     setManualKm(Math.min(80, Math.max(1, Math.round((distanceKm + delta) * 10) / 10)));
@@ -93,16 +110,20 @@ function BookingView({ fleet, unknownCode, fromLine }: { fleet: Fleet; unknownCo
         distanceKm,
         note: note.trim(),
         source: viaLine ? "LINE 叫車" : "線上叫車",
-        customerName: line.profile?.displayName,
+        customerName: profile.displayName || line.profile?.displayName,
         lineUserId: line.profile?.userId,
         lineDisplayName: line.profile?.displayName,
+        passengerKey: pKey,
+        phone: profile.phone,
+        fareType: estimate.lunarNewYear ? "lunar" : estimate.rate,
       });
+      rememberOrder(fleet.code, String(order.id));
       window.localStorage.setItem(lastOrderKey(fleet), String(order.id));
       setCreated(order);
       setOverrideId(String(order.id));
       setPickup("");
       setDropoff("");
-      setNote("");
+      setNote(profile.defaultNote);
       setManualKm(null);
     } catch (err) {
       setFormError(err instanceof Error ? err.message : String(err));
@@ -115,10 +136,11 @@ function BookingView({ fleet, unknownCode, fromLine }: { fleet: Fleet; unknownCo
     window.localStorage.removeItem(lastOrderKey(fleet));
     setOverrideId(null);
     setCreated(null);
+    setNote(profile.defaultNote);
   }
 
   return (
-    <div className="min-h-screen bg-[#f4f1ea] pb-32">
+    <div className="min-h-screen bg-[#f4f1ea] pb-44">
       <header className="bg-[#1c1915] px-4 pt-5 pb-8 text-white">
         <div className="mx-auto flex max-w-md items-center gap-3">
           <span className="grid size-11 place-items-center rounded-2xl" style={{ backgroundColor: fleet.brandColor }}>
@@ -153,7 +175,32 @@ function BookingView({ fleet, unknownCode, fromLine }: { fleet: Fleet; unknownCo
         {schemaError ? <ErrorBox message={schemaError} /> : null}
         {bookingClosed ? <ErrorBox message={`${fleet.name}尚未開通線上叫車，請改用電話叫車。`} /> : null}
 
-        {current ? (
+        {tab === "history" ? (
+          <PassengerHistory
+            fleet={fleet}
+            passengerKey={pKey}
+            lineUserId={line.profile?.userId ?? ""}
+            phone={profile.phone}
+            onRepeat={(order) => {
+              startNewBooking();
+              setPickup(order.pickup);
+              setDropoff(order.dropoff === "未填下車地點" ? "" : order.dropoff);
+              setTab("book");
+            }}
+          />
+        ) : tab === "settings" ? (
+          <PassengerSettings
+            fleet={fleet}
+            passengerKey={pKey}
+            profile={profile}
+            addresses={addresses}
+            onProfile={(next) => {
+              setProfile(next);
+              setNote((current) => current || next.defaultNote);
+            }}
+            onAddresses={setAddresses}
+          />
+        ) : current ? (
           <TrackingCard order={current} fleet={fleet} onNew={startNewBooking} />
         ) : !line.ready ? (
           <div className="rounded-3xl bg-white shadow-sm">
@@ -166,6 +213,15 @@ function BookingView({ fleet, unknownCode, fromLine }: { fleet: Fleet; unknownCo
         ) : (
           <form onSubmit={handleSubmit} className="space-y-4">
             <section className="space-y-4 rounded-3xl bg-white p-4 shadow-sm">
+              {addresses.length ? (
+                <div className="flex flex-wrap gap-2">
+                  {addresses.map((item) => (
+                    <button key={`up-${item.id}`} type="button" onClick={() => pickLandmark("pickup", item.address)} className="rounded-full bg-emerald-50 px-3 py-2 text-sm text-emerald-900">
+                      上車 {item.label}
+                    </button>
+                  ))}
+                </div>
+              ) : null}
               <LocationField
                 label="上車地點"
                 tone="pickup"
@@ -177,6 +233,15 @@ function BookingView({ fleet, unknownCode, fromLine }: { fleet: Fleet; unknownCo
                 landmarks={fleet.landmarks.map((mark) => mark.name)}
                 onPick={(value) => pickLandmark("pickup", value)}
               />
+              {addresses.length ? (
+                <div className="flex flex-wrap gap-2">
+                  {addresses.map((item) => (
+                    <button key={`down-${item.id}`} type="button" onClick={() => pickLandmark("dropoff", item.address)} className="rounded-full bg-rose-50 px-3 py-2 text-sm text-rose-900">
+                      下車 {item.label}
+                    </button>
+                  ))}
+                </div>
+              ) : null}
               <LocationField
                 label="下車地點"
                 tone="dropoff"
@@ -213,7 +278,7 @@ function BookingView({ fleet, unknownCode, fromLine }: { fleet: Fleet; unknownCo
 
             {formError ? <ErrorBox message={formError} /> : null}
 
-            <div className="fixed inset-x-0 bottom-0 z-10 border-t border-zinc-200 bg-white/95 px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] backdrop-blur">
+            <div className="fixed inset-x-0 bottom-[4.5rem] z-10 border-t border-zinc-200 bg-white/95 px-4 pt-3 pb-3 backdrop-blur">
               <button
                 type="submit"
                 disabled={submitting || bookingClosed}
@@ -226,6 +291,26 @@ function BookingView({ fleet, unknownCode, fromLine }: { fleet: Fleet; unknownCo
           </form>
         )}
       </main>
+      <nav className="fixed inset-x-0 bottom-0 z-20 border-t border-zinc-200 bg-white px-3 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
+        <div className="mx-auto grid max-w-md grid-cols-3 gap-1">
+          {(
+            [
+              ["book", "我要叫車"],
+              ["history", "叫車紀錄"],
+              ["settings", "設定"],
+            ] as const
+          ).map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              onClick={() => setTab(key)}
+              className={`h-12 rounded-xl text-sm font-semibold ${tab === key ? "bg-zinc-900 text-white" : "text-zinc-600"}`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      </nav>
     </div>
   );
 }
@@ -337,6 +422,10 @@ function TrackingCard({ order, fleet, onNew }: { order: Order; fleet: Fleet; onN
           })}
         </ol>
       )}
+
+      {order.status === "accepted" && order.etaMinutes ? (
+        <p className="rounded-2xl bg-amber-50 p-3 text-sm font-semibold text-amber-950">司機預計 {order.etaMinutes} 分鐘後到達</p>
+      ) : null}
 
       {showDriver ? (
         <div className="space-y-3 rounded-2xl bg-sky-50 p-4 text-sm text-sky-950">

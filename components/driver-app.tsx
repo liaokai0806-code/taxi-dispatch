@@ -65,12 +65,23 @@ function DriverView({ fleet, unknownCode }: { fleet: Fleet; unknownCode: string 
   const [tab, setTab] = useState<Tab>("pending");
   const [busyId, setBusyId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [queueOn, setQueueOn] = useState(false);
+  const [skipped, setSkipped] = useState<string[]>([]);
+  const [etaOrder, setEtaOrder] = useState<Order | null>(null);
+  const [seconds, setSeconds] = useState(20);
 
   const pending = orders.filter((order) => order.status === "pending");
   const isMine = (order: Order) => !schema?.has.driver_info || matchDriver({ ...fleet, drivers }, order.driverName)?.name === me?.name;
   const mine = orders
     .filter((order) => (order.status === "accepted" || order.status === "picked_up") && isMine(order))
-    .sort((a, b) => (b.acceptedAt ?? b.createdAt).localeCompare(a.acceptedAt ?? a.createdAt));
+    .sort((a, b) => Number(a.isQueued) - Number(b.isQueued) || (b.acceptedAt ?? b.createdAt).localeCompare(a.acceptedAt ?? a.createdAt));
+  const carrying = mine.some((order) => order.status === "picked_up" && !order.isQueued);
+  const hasCurrent = mine.some((order) => !order.isQueued);
+  const hasQueued = mine.some((order) => order.isQueued);
+  const offer =
+    me && !etaOrder
+      ? pending.find((order) => !skipped.includes(String(order.id)) && (!hasCurrent || (carrying && queueOn && !hasQueued))) ?? null
+      : null;
   const todayFrom = taipeiDayRange(new Date(now)).from;
   const done = orders.filter((order) => order.status === "completed" && isMine(order) && order.createdAt >= todayFrom);
 
@@ -78,6 +89,27 @@ function DriverView({ fleet, unknownCode }: { fleet: Fleet; unknownCode: string 
   useEffect(() => {
     if (freshPendingCount > 0) playChime();
   }, [freshPendingCount]);
+
+  useEffect(() => {
+    setQueueOn(window.localStorage.getItem(`taxi:queue:${fleet.code}`) === "1");
+  }, [fleet.code]);
+
+  const offerId = offer ? String(offer.id) : "";
+  const [timerFor, setTimerFor] = useState("");
+  if (offerId !== timerFor) {
+    setTimerFor(offerId);
+    setSeconds(20);
+  }
+
+  useEffect(() => {
+    if (!offerId) return;
+    const timer = window.setInterval(() => setSeconds((value) => value - 1), 1000);
+    return () => window.clearInterval(timer);
+  }, [offerId]);
+
+  useEffect(() => {
+    if (offerId && seconds <= 0) setSkipped((prev) => (prev.includes(offerId) ? prev : [...prev, offerId]));
+  }, [offerId, seconds]);
 
   function chooseDriver(driver: DriverProfile) {
     window.localStorage.setItem(driverKey(fleet), driver.name);
@@ -108,6 +140,20 @@ function DriverView({ fleet, unknownCode }: { fleet: Fleet; unknownCode: string 
       <div className="mx-auto max-w-xl space-y-4 px-4 py-5">
         {unknownCode ? <ErrorBox message={`找不到車行代碼「${unknownCode}」，已改為 ${fleet.name}。`} /> : null}
         <DriverPicker drivers={drivers.filter(isActiveDriver)} me={me} onChoose={chooseDriver} />
+        <button
+          type="button"
+          onClick={() => {
+            const next = !queueOn;
+            setQueueOn(next);
+            window.localStorage.setItem(`taxi:queue:${fleet.code}`, next ? "1" : "0");
+          }}
+          className={`flex h-14 w-full items-center justify-between rounded-2xl px-4 text-base font-semibold shadow-sm ${
+            queueOn ? "bg-emerald-600 text-white" : "bg-white text-zinc-800"
+          }`}
+        >
+          <span>允許載客中接下一單</span>
+          <span>{queueOn ? "ON" : "OFF"}</span>
+        </button>
         <SchemaNotice schema={schema} need={["status", "driver_info", "payment_type", "subsidy_amount"]} />
         {error ? <ErrorBox message={error} /> : null}
         {actionError ? <ErrorBox message={actionError} /> : null}
@@ -155,16 +201,25 @@ function DriverView({ fleet, unknownCode }: { fleet: Fleet; unknownCode: string 
                 fresh={freshIds.has(String(order.id))}
                 waitedMin={minutesSince(order.createdAt, now)}
                 busy={busyId === String(order.id)}
-                onAccept={() =>
-                  act(order, (s) => updateOrder(order, s, { status: "accepted", driverName: me ? packDriver(me) : null }), "mine")
-                }
+                onAccept={() => setEtaOrder(order)}
                 onPickup={() => act(order, (s) => updateOrder(order, s, { status: "picked_up" }))}
                 onComplete={() => {
                   const quote = order.distanceKm != null ? quoteTrip(fleet.fare, order.distanceKm, new Date(order.createdAt)) : null;
-                  act(
+                  const queued = mine.find((item) => item.isQueued);
+                  void act(
                     order,
-                    (s) => updateOrder(order, s, { status: "completed", fare: quote?.fare ?? order.estimatedFare ?? order.fare ?? undefined }),
-                    "done",
+                    async (s) => {
+                      const updated = await updateOrder(order, s, {
+                        status: "completed",
+                        fare: quote?.fare ?? order.estimatedFare ?? order.fare ?? undefined,
+                      });
+                      if (queued) {
+                        const next = await updateOrder(queued, s, { isQueued: false });
+                        setOrders((prev) => prev.map((item) => (item.id === next.id ? next : item)));
+                      }
+                      return updated;
+                    },
+                    queued ? "mine" : "done",
                   );
                 }}
               />
@@ -172,6 +227,71 @@ function DriverView({ fleet, unknownCode }: { fleet: Fleet; unknownCode: string 
           </ul>
         )}
       </div>
+
+      {offer ? (
+        <div className="fixed inset-x-0 bottom-0 z-30 bg-zinc-950/40 p-3">
+          <div className="mx-auto max-w-xl rounded-3xl bg-white p-4 shadow-xl">
+            <div className="flex items-center justify-between">
+              <p className="text-sm font-semibold text-amber-700">新任務</p>
+              <p className="text-sm font-bold text-rose-600">{Math.max(0, seconds)} 秒</p>
+            </div>
+            <p className="mt-2 text-lg font-bold">{offer.pickup}</p>
+            <p className="text-lg font-bold">{offer.dropoff || "未填下車點"}</p>
+            <p className="mt-2 text-sm text-zinc-600">
+              {offer.distanceKm != null ? `${offer.distanceKm.toFixed(1)} 公里 · ` : ""}
+              預估 {offer.estimatedFare ?? "—"} 元
+            </p>
+            {offer.note ? <p className="mt-1 text-sm text-zinc-600">備註：{offer.note}</p> : null}
+            <div className="mt-4 grid grid-cols-2 gap-2">
+              <button type="button" onClick={() => setSkipped((prev) => [...prev, String(offer.id)])} className="h-14 rounded-2xl bg-zinc-100 text-base font-semibold">
+                略過／拒絕
+              </button>
+              <button type="button" onClick={() => setEtaOrder(offer)} className="h-14 rounded-2xl bg-amber-400 text-base font-bold text-zinc-950">
+                接受
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {etaOrder ? (
+        <div className="fixed inset-0 z-40 flex items-end bg-zinc-950/50 p-3">
+          <div className="mx-auto w-full max-w-xl rounded-3xl bg-white p-4">
+            <p className="text-base font-semibold">預計幾分鐘後到達上車點？</p>
+            <div className="mt-3 grid grid-cols-2 gap-2">
+              {[3, 5, 10, 15].map((minutes) => (
+                <button
+                  key={minutes}
+                  type="button"
+                  disabled={busyId != null}
+                  onClick={() => {
+                    const order = etaOrder;
+                    const queued = carrying;
+                    setEtaOrder(null);
+                    void act(
+                      order,
+                      (s) =>
+                        updateOrder(order, s, {
+                          status: "accepted",
+                          driverName: me ? packDriver(me) : null,
+                          etaMinutes: minutes,
+                          isQueued: queued,
+                        }),
+                      "mine",
+                    );
+                  }}
+                  className="h-14 rounded-2xl bg-zinc-900 text-lg font-bold text-white"
+                >
+                  {minutes} 分鐘
+                </button>
+              ))}
+            </div>
+            <button type="button" onClick={() => setEtaOrder(null)} className="mt-2 h-12 w-full text-sm text-zinc-500">
+              返回
+            </button>
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -262,6 +382,7 @@ function DriverOrderCard({
         </span>
         <StatusBadge status={order.status} />
       </div>
+      {order.isQueued ? <p className="mt-2 text-sm font-semibold text-amber-700">下一趟待執行行程</p> : null}
 
       <div className="mt-3 space-y-2">
         <p className="flex items-start gap-2 text-base font-semibold">

@@ -119,6 +119,71 @@ begin
   end if;
 end $$;
 
+-- 乘客識別、司機預估抵達、載客中預接下一單
+alter table public.orders add column if not exists passenger_key text;
+alter table public.orders add column if not exists eta_minutes integer;
+alter table public.orders add column if not exists is_queued boolean not null default false;
+alter table public.orders add column if not exists fare_type text;
+
+create table if not exists public.passenger_profiles (
+  tenant_id text not null default 'qianhe',
+  passenger_key text not null,
+  display_name text,
+  phone text,
+  default_note text,
+  updated_at timestamptz not null default now(),
+  primary key (tenant_id, passenger_key)
+);
+
+create table if not exists public.saved_addresses (
+  id bigint generated always as identity primary key,
+  tenant_id text not null default 'qianhe',
+  passenger_key text not null,
+  label text not null,
+  address text not null,
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.settlement_records (
+  tenant_id text not null default 'qianhe',
+  year integer not null,
+  month integer not null,
+  driver_name text not null,
+  status text not null default 'unsettled',
+  settled_at timestamptz,
+  primary key (tenant_id, year, month, driver_name)
+);
+
+grant select, insert, update, delete on public.passenger_profiles to anon;
+grant select, insert, update, delete on public.saved_addresses to anon;
+grant select, insert, update, delete on public.settlement_records to anon;
+
+do $$
+declare
+  seq text;
+begin
+  select pg_get_serial_sequence('public.saved_addresses', 'id') into seq;
+  if seq is not null then
+    execute format('grant usage, select on sequence %s to anon', seq);
+  end if;
+end $$;
+
+do $$
+begin
+  if not exists (select 1 from pg_policies where schemaname = 'public' and tablename = 'passenger_profiles' and policyname = 'passenger_profiles_anon_all') then
+    alter table public.passenger_profiles enable row level security;
+    create policy passenger_profiles_anon_all on public.passenger_profiles for all to anon using (true) with check (true);
+  end if;
+  if not exists (select 1 from pg_policies where schemaname = 'public' and tablename = 'saved_addresses' and policyname = 'saved_addresses_anon_all') then
+    alter table public.saved_addresses enable row level security;
+    create policy saved_addresses_anon_all on public.saved_addresses for all to anon using (true) with check (true);
+  end if;
+  if not exists (select 1 from pg_policies where schemaname = 'public' and tablename = 'settlement_records' and policyname = 'settlement_records_anon_all') then
+    alter table public.settlement_records enable row level security;
+    create policy settlement_records_anon_all on public.settlement_records for all to anon using (true) with check (true);
+  end if;
+end $$;
+
 -- 注意：以上權限適合示範階段。持有公開金鑰的人都能讀取與修改所有車行的訂單。
 -- 正式販售前請改為：車行／司機帳號登入（Supabase Auth），
 -- 並把 policy 改成只允許存取 tenant_id 等於登入者所屬車行的資料。

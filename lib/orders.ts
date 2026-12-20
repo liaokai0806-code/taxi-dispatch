@@ -23,6 +23,10 @@ export interface Order {
   note: string;
   lineUserId: string;
   lineDisplayName: string;
+  passengerKey: string;
+  etaMinutes: number | null;
+  isQueued: boolean;
+  fareType: string;
   tenantId: string;
   acceptedAt: string | null;
   pickedUpAt: string | null;
@@ -56,6 +60,10 @@ export const OPTIONAL_COLUMNS = [
   "passenger_phone",
   "line_user_id",
   "line_display_name",
+  "passenger_key",
+  "eta_minutes",
+  "is_queued",
+  "fare_type",
   "accepted_at",
   "picked_up_at",
   "completed_at",
@@ -181,6 +189,10 @@ export function normalizeOrder(row: Record<string, unknown>, schema: OrdersSchem
     note: toText(row.note),
     lineUserId: toText(row.line_user_id),
     lineDisplayName: toText(row.line_display_name),
+    passengerKey: toText(row.passenger_key),
+    etaMinutes: toNumber(row.eta_minutes),
+    isQueued: row.is_queued === true,
+    fareType: toText(row.fare_type),
     tenantId: toText(row.tenant_id) || DEFAULT_FLEET_CODE,
     acceptedAt: row.accepted_at ? toText(row.accepted_at) : null,
     pickedUpAt: row.picked_up_at ? toText(row.picked_up_at) : null,
@@ -238,6 +250,9 @@ export interface NewOrderInput {
   customerName?: string;
   lineUserId?: string;
   lineDisplayName?: string;
+  passengerKey?: string;
+  phone?: string;
+  fareType?: string;
 }
 
 export async function createOrder(fleet: Fleet, schema: OrdersSchema, input: NewOrderInput) {
@@ -251,7 +266,11 @@ export async function createOrder(fleet: Fleet, schema: OrdersSchema, input: New
     pickup: input.pickup,
     [schema.dropoffColumn]: input.dropoff,
   };
-  if (schema.has.passenger_phone) row.passenger_phone = null;
+  if (schema.has.passenger_phone) row.passenger_phone = input.phone?.trim() || null;
+  if (input.phone?.trim()) row.phone = input.phone.trim();
+  if (schema.has.passenger_key && input.passengerKey) row.passenger_key = input.passengerKey;
+  if (schema.has.fare_type && input.fareType) row.fare_type = input.fareType;
+  if (schema.has.is_queued) row.is_queued = false;
   if (schema.has.status) row.status = STATUS_DB_VALUE.pending;
   if (schema.has.tenant_id) row.tenant_id = fleet.code;
   if (schema.has.estimated_fare) row.estimated_fare = input.estimatedFare;
@@ -273,6 +292,8 @@ export interface OrderPatch {
   fare?: number;
   paymentType?: PaymentType;
   subsidyAmount?: number;
+  etaMinutes?: number;
+  isQueued?: boolean;
 }
 
 const STATUS_TIMESTAMP: Partial<Record<OrderStatus, OptionalColumn>> = {
@@ -300,6 +321,8 @@ export async function updateOrder(order: Order, schema: OrdersSchema, patch: Ord
   if (patch.fare !== undefined && schema.has.fare) row.fare = patch.fare;
   if (patch.paymentType !== undefined && schema.has.payment_type) row.payment_type = patch.paymentType;
   if (patch.subsidyAmount !== undefined && schema.has.subsidy_amount) row.subsidy_amount = patch.subsidyAmount;
+  if (patch.etaMinutes !== undefined && schema.has.eta_minutes) row.eta_minutes = patch.etaMinutes;
+  if (patch.isQueued !== undefined && schema.has.is_queued) row.is_queued = patch.isQueued;
 
   let query = getSupabase().from("orders").update(row).eq("id", order.id);
   query = order.rawStatus == null ? query.is("status", null) : query.eq("status", order.rawStatus as string);
