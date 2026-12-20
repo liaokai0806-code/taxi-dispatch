@@ -16,12 +16,11 @@ import {
 } from "lucide-react";
 import type { PaymentType } from "@/lib/orders";
 import { DriverTrackMap } from "@/components/driver-track-map";
-import { MeterFare } from "@/components/meter-fare";
 import { hydratePassenger, PassengerAddresses, PassengerHistory, PassengerSettings } from "@/components/passenger-panel";
 import { PlacePicker } from "@/components/place-picker";
 import { RoleSwitch } from "@/components/role-switch";
 import { ErrorBox, Loading, StatusBadge } from "@/components/ui";
-import { fareRate, pointDistanceKm, quoteTrip } from "@/src/lib/fare";
+import { pointDistanceKm, quoteTrip, type FareQuote } from "@/src/lib/fare";
 import { DEFAULT_FLEET_CODE, lineHref, matchDriver, placePoint, type Fleet } from "@/lib/fleets";
 import { formatCurrency, formatTime } from "@/lib/format";
 import { hasPoint, reversePlace, searchPlaces, type GeoPlace } from "@/lib/geo";
@@ -36,7 +35,8 @@ const lastOrderKey = (fleet: Fleet) => `taxi:last-order:${fleet.code}`;
 const pickupPointKey = (id: string | number) => `taxi:pickup-point:${id}`;
 const CANCEL_REASONS = ["行程變更", "等太久", "輸入錯誤"] as const;
 const emptyPlace: GeoPlace = { address: "", lat: null, lng: null };
-const SERVICE_TAGS = ["大件行李", "寵物友善", "無障礙", "嬰兒推車", "安靜不聊天", "需要收據"] as const;
+const SERVICE_TAGS = ["行李", "寵物友善", "無障礙", "嬰兒推車", "安靜不聊天", "需要收據"] as const;
+const CAR_TYPES = ["一般轎車", "休旅車", "無障礙"] as const;
 const PRIORITY_FEE = 50;
 
 function localDateTimeValue(date: Date) {
@@ -56,12 +56,41 @@ function formatScheduleLabel(value: string) {
 }
 const PAYMENTS: { id: PaymentType; label: string }[] = [
   { id: "cash", label: "現金" },
-  { id: "senior_card", label: "敬老愛心卡" },
-  { id: "card", label: "刷卡／行動支付" },
+  { id: "senior_card", label: "敬老愛心" },
+  { id: "card", label: "刷卡支付" },
 ];
 
-function mergeOrderNote(tags: string[], note: string) {
-  return [...tags, note.trim()].filter(Boolean).join("；");
+function mergeOrderNote(parts: string[], note: string) {
+  return [...parts, note.trim()].filter(Boolean).join("｜");
+}
+
+function QtyStepper({
+  label,
+  value,
+  min,
+  max,
+  onChange,
+}: {
+  label: string;
+  value: number;
+  min: number;
+  max: number;
+  onChange: (value: number) => void;
+}) {
+  return (
+    <div className="flex items-center justify-between gap-2">
+      <span className="whitespace-nowrap text-sm font-medium text-zinc-700">{label}</span>
+      <div className="flex items-center gap-1">
+        <button type="button" onClick={() => onChange(Math.max(min, value - 1))} className="grid size-8 place-items-center rounded-full bg-zinc-100" aria-label={`減少${label}`}>
+          <Minus className="size-4" />
+        </button>
+        <span className="w-8 text-center text-sm font-bold">{value}</span>
+        <button type="button" onClick={() => onChange(Math.min(max, value + 1))} className="grid size-8 place-items-center rounded-full bg-zinc-100" aria-label={`增加${label}`}>
+          <Plus className="size-4" />
+        </button>
+      </div>
+    </div>
+  );
 }
 
 function useStoredOrderId(fleet: Fleet) {
@@ -97,6 +126,10 @@ function BookingView({ fleet, unknownCode, fromLine }: { fleet: Fleet; unknownCo
   const [dropoff, setDropoff] = useState<GeoPlace>(emptyPlace);
   const [note, setNote] = useState("");
   const [needs, setNeeds] = useState<string[]>([]);
+  const [carType, setCarType] = useState<(typeof CAR_TYPES)[number]>("一般轎車");
+  const [carCount, setCarCount] = useState(1);
+  const [largeBags, setLargeBags] = useState(1);
+  const [smallBags, setSmallBags] = useState(0);
   const [paymentType, setPaymentType] = useState<PaymentType>("cash");
   const [rideWhen, setRideWhen] = useState<"now" | "later">("now");
   const [scheduleAt, setScheduleAt] = useState(defaultScheduleValue);
@@ -207,7 +240,13 @@ function BookingView({ fleet, unknownCode, fromLine }: { fleet: Fleet; unknownCo
         estimatedFare: quotedFare,
         distanceKm,
         note: mergeOrderNote(
-          [...(rideWhen === "later" ? [`預約用車 ${formatScheduleLabel(scheduleAt)}`] : []), ...(priority ? ["【優先叫車】"] : []), ...needs],
+          [
+            ...(rideWhen === "later" ? [`預約用車 ${formatScheduleLabel(scheduleAt)}`] : []),
+            ...(priority ? ["【優先叫車】"] : []),
+            `${carType} ${carCount}台`,
+            ...(needs.includes("行李") ? [`行李: 大${largeBags} 小${smallBags}`] : []),
+            ...needs.filter((tag) => tag !== "行李"),
+          ],
           note,
         ),
         paymentType,
@@ -230,6 +269,10 @@ function BookingView({ fleet, unknownCode, fromLine }: { fleet: Fleet; unknownCo
       setDropoff(emptyPlace);
       setNote(profile.defaultNote);
       setNeeds([]);
+      setCarType("一般轎車");
+      setCarCount(1);
+      setLargeBags(1);
+      setSmallBags(0);
       setPaymentType("cash");
       setRideWhen("now");
       setPriority(false);
@@ -250,6 +293,10 @@ function BookingView({ fleet, unknownCode, fromLine }: { fleet: Fleet; unknownCo
     setDropoff(emptyPlace);
     setNote(profile.defaultNote);
     setNeeds([]);
+    setCarType("一般轎車");
+    setCarCount(1);
+    setLargeBags(1);
+    setSmallBags(0);
     setPaymentType("cash");
     setRideWhen("now");
     setPriority(false);
@@ -267,7 +314,7 @@ function BookingView({ fleet, unknownCode, fromLine }: { fleet: Fleet; unknownCo
   }, [tripEnded, current?.id]);
 
   return (
-    <div className={`min-h-screen bg-[#f4f1ea] ${tab === "book" && !current ? "pb-36" : "pb-56"}`}>
+    <div className={`min-h-screen bg-[#f4f1ea] ${tab === "book" && !current ? "pb-56" : "pb-56"}`}>
       <header className={`bg-[#1c1915] px-4 text-white ${tab === "book" && !current ? "pt-2 pb-2" : "pt-5 pb-8"}`}>
         <div className="mx-auto flex max-w-md items-center gap-3">
           <span className={`grid place-items-center rounded-2xl ${tab === "book" && !current ? "size-8" : "size-10"}`} style={{ backgroundColor: fleet.brandColor }}>
@@ -381,7 +428,7 @@ function BookingView({ fleet, unknownCode, fromLine }: { fleet: Fleet; unknownCo
                         setRideWhen(key);
                         if (key === "later") setScheduleAt((current) => current || defaultScheduleValue());
                       }}
-                      className={`h-10 rounded-xl text-sm font-bold ${rideWhen === key ? "bg-zinc-900 text-white" : "text-zinc-600"}`}
+                      className={`h-10 whitespace-nowrap rounded-xl text-sm font-bold ${rideWhen === key ? "bg-zinc-900 text-white" : "text-zinc-600"}`}
                     >
                       {label}
                     </button>
@@ -443,15 +490,15 @@ function BookingView({ fleet, unknownCode, fromLine }: { fleet: Fleet; unknownCo
                         </button>
                       </div>
                     </div>
-                    <p className="text-[11px] text-zinc-400">預估值僅供參考，實際以跳表金額為準。</p>
+                    <p className="whitespace-nowrap text-[11px] text-zinc-400">預估僅供參考，實際以跳表為準。</p>
                   </section>
                 ) : (
-                  <p className="rounded-2xl bg-white px-3 py-2 text-sm text-zinc-500 shadow-sm">選好上車點與下車點後，會自動算出距離與預估車資。</p>
+                  <p className="whitespace-nowrap rounded-2xl bg-white px-3 py-2 text-sm text-zinc-500 shadow-sm">選好上下車點後會自動試算車資</p>
                 )}
               </>
             ) : (
               <>
-                <button type="button" onClick={() => setStep(1)} className="h-11 w-full rounded-2xl bg-white text-sm font-semibold text-zinc-800 shadow-sm">
+                <button type="button" onClick={() => setStep(1)} className="h-11 w-full whitespace-nowrap rounded-2xl bg-white text-sm font-semibold text-zinc-800 shadow-sm">
                   返回修改地址
                 </button>
                 <div className="rounded-2xl bg-zinc-900 px-3 py-3 text-white shadow-sm">
@@ -464,6 +511,24 @@ function BookingView({ fleet, unknownCode, fromLine }: { fleet: Fleet; unknownCo
                   </p>
                 </div>
                 <section className="rounded-2xl bg-white p-3 shadow-sm">
+                  <p className="mb-2 text-sm font-medium text-zinc-600">車型</p>
+                  <div className="flex gap-1.5 overflow-x-auto">
+                    {CAR_TYPES.map((item) => (
+                      <button
+                        key={item}
+                        type="button"
+                        onClick={() => setCarType(item)}
+                        className={`h-10 shrink-0 whitespace-nowrap rounded-full px-3 text-sm font-semibold ${carType === item ? "bg-zinc-900 text-white" : "bg-zinc-100 text-zinc-700"}`}
+                      >
+                        {item}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="mt-2">
+                    <QtyStepper label="車輛數" value={carCount} min={1} max={5} onChange={setCarCount} />
+                  </div>
+                </section>
+                <section className="rounded-2xl bg-white p-3 shadow-sm">
                   <p className="mb-2 text-sm font-medium text-zinc-600">服務需求（可複選）</p>
                   <div className="flex flex-wrap gap-1.5">
                     {SERVICE_TAGS.map((tag) => {
@@ -472,14 +537,25 @@ function BookingView({ fleet, unknownCode, fromLine }: { fleet: Fleet; unknownCo
                         <button
                           key={tag}
                           type="button"
-                          onClick={() => setNeeds((current) => (on ? current.filter((item) => item !== tag) : [...current, tag]))}
-                          className={`h-10 rounded-full px-3 text-sm font-semibold ${on ? "bg-zinc-900 text-white" : "bg-zinc-100 text-zinc-700"}`}
+                          onClick={() => {
+                            setNeeds((current) => (on ? current.filter((item) => item !== tag) : [...current, tag]));
+                            if (tag === "行李" && !on) {
+                              setLargeBags((count) => count || 1);
+                            }
+                          }}
+                          className={`h-9 whitespace-nowrap rounded-full px-3 text-sm font-semibold ${on ? "bg-zinc-900 text-white" : "bg-zinc-100 text-zinc-700"}`}
                         >
                           {tag}
                         </button>
                       );
                     })}
                   </div>
+                  {needs.includes("行李") ? (
+                    <div className="mt-2 space-y-1.5 rounded-xl bg-zinc-50 p-2">
+                      <QtyStepper label="大件行李" value={largeBags} min={0} max={9} onChange={setLargeBags} />
+                      <QtyStepper label="小件行李" value={smallBags} min={0} max={9} onChange={setSmallBags} />
+                    </div>
+                  ) : null}
                 </section>
                 <section className="rounded-2xl bg-white p-3 shadow-sm">
                   <p className="mb-2 text-sm font-medium text-zinc-600">支付方式</p>
@@ -489,7 +565,7 @@ function BookingView({ fleet, unknownCode, fromLine }: { fleet: Fleet; unknownCo
                         key={item.id}
                         type="button"
                         onClick={() => setPaymentType(item.id)}
-                        className={`h-11 rounded-xl px-1 text-xs font-semibold ${paymentType === item.id ? "bg-amber-400 text-zinc-950" : "bg-zinc-100 text-zinc-700"}`}
+                        className={`h-11 whitespace-nowrap rounded-xl px-1 text-[11px] font-semibold ${paymentType === item.id ? "bg-amber-400 text-zinc-950" : "bg-zinc-100 text-zinc-700"}`}
                       >
                         {item.label}
                       </button>
@@ -501,8 +577,8 @@ function BookingView({ fleet, unknownCode, fromLine }: { fleet: Fleet; unknownCo
                   onClick={() => setPriority((current) => !current)}
                   className={`flex h-12 w-full items-center justify-between rounded-2xl px-4 text-sm font-bold ${priority ? "bg-amber-400 text-zinc-950" : "bg-white text-zinc-800 shadow-sm"}`}
                 >
-                  <span>優先叫車（+NT$ 50）</span>
-                  <span>{priority ? "已加價" : "未勾選"}</span>
+                  <span className="whitespace-nowrap">優先叫車（+NT$ 50）</span>
+                  <span className="whitespace-nowrap">{priority ? "已加價" : "未勾選"}</span>
                 </button>
                 <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="備註（選填）" className="input" />
               </>
@@ -514,7 +590,7 @@ function BookingView({ fleet, unknownCode, fromLine }: { fleet: Fleet; unknownCo
               <button
                 type="submit"
                 disabled={submitting || bookingClosed || (step === 1 && !bothChosen)}
-                className="mx-auto flex h-14 w-full max-w-md items-center justify-center gap-2 rounded-2xl bg-amber-400 text-base font-bold text-zinc-950 shadow-lg shadow-amber-500/30 active:scale-[0.99] disabled:opacity-60"
+                className="mx-auto flex h-14 w-full max-w-md items-center justify-center gap-2 whitespace-nowrap rounded-2xl bg-amber-400 px-2 text-sm font-bold text-zinc-950 shadow-lg shadow-amber-500/30 active:scale-[0.99] disabled:opacity-60"
               >
                 {submitting ? <LoaderCircle className="size-5 animate-spin" /> : <Navigation className="size-5" />}
                 {step === 1 ? (bothChosen ? "下一步：選擇服務與付款" : "請先選好上車點與下車點") : submitting ? "送出中…" : `確認叫車 · ${formatCurrency(quotedFare)}`}
@@ -538,7 +614,7 @@ function BookingView({ fleet, unknownCode, fromLine }: { fleet: Fleet; unknownCo
               type="button"
               aria-label={name}
               onClick={() => setTab(key)}
-              className={`h-12 rounded-xl text-sm font-semibold ${tab === key ? "bg-zinc-900 text-white" : "text-zinc-600"}`}
+              className={`h-12 whitespace-nowrap rounded-xl text-sm font-semibold ${tab === key ? "bg-zinc-900 text-white" : "text-zinc-600"}`}
             >
               {label}
             </button>
@@ -622,7 +698,7 @@ function PlaceField({
         </div>
       </Field>
       {locateHint ? <p className="mt-1 rounded-xl bg-amber-50 px-2 py-1 text-xs text-amber-950">{locateHint}</p> : null}
-      <button type="button" onClick={onOpenMap} className={`mt-1 w-full rounded-xl bg-sky-50 text-sm font-semibold text-sky-900 ${compact ? "h-8" : "h-11"}`}>
+      <button type="button" onClick={onOpenMap} className={`mt-1 w-full whitespace-nowrap rounded-xl bg-sky-50 text-sm font-semibold text-sky-900 ${compact ? "h-8" : "h-11"}`}>
         地圖搜尋或點選{label}
       </button>
       {!compact && place.address && !hasPoint(place) ? (
@@ -657,7 +733,7 @@ function PlaceField({
 }
 
 function orderStatusHint(status: OrderStatus) {
-  if (status === "pending") return "叫車已送出，正在等待司機接單。";
+  if (status === "pending") return "正在搜尋附近司機…";
   if (status === "accepted") return "司機已接單。請用下方電話或 LINE 聯絡司機。";
   if (status === "picked_up") return "已上車，行程進行中。";
   if (status === "completed") return "行程已完成。";
@@ -681,11 +757,34 @@ function etaMinutesFromKm(km: number) {
 }
 
 const STEPS: { status: OrderStatus; label: string }[] = [
-  { status: "pending", label: "已送出，等待司機接單" },
-  { status: "accepted", label: "司機已接單，正在前往" },
-  { status: "picked_up", label: "已上車，行程進行中" },
+  { status: "pending", label: "搜尋司機中" },
+  { status: "accepted", label: "司機已接單，前往中" },
+  { status: "picked_up", label: "已上車，行程中" },
   { status: "completed", label: "行程完成" },
 ];
+
+function CompactMeterFare({ quote, amount }: { quote: FareQuote | null; amount: number | null }) {
+  const included = quote ? (quote.includedMeters >= 1000 ? "1km 內" : `${(quote.includedMeters / 1000).toFixed(1)}km 內`) : "";
+  return (
+    <div>
+      <p className="whitespace-nowrap text-sm font-semibold text-zinc-800">{quote?.rateLabel ?? "跳表費率"}</p>
+      <p className="mt-1 whitespace-nowrap text-lg font-bold text-zinc-950">預估跳表車資 {formatCurrency(amount)}</p>
+      {quote ? (
+        <div className="mt-1 space-y-0.5 text-sm text-zinc-600">
+          <p className="whitespace-nowrap">起程 {quote.baseFare} 元｜{included}</p>
+          <p className="whitespace-nowrap">
+            {quote.distanceJumps === 0 ? "續程 0 元" : `續程 ${quote.distanceJumps} 跳 × 5 元 = ${quote.distanceJumps * 5} 元`}
+          </p>
+          {quote.waitingJumps > 0 ? (
+            <p className="whitespace-nowrap">延滯 {quote.waitingJumps} 跳 × 5 元 = {quote.waitingJumps * 5} 元</p>
+          ) : null}
+          {quote.holidaySurcharge > 0 ? <p className="whitespace-nowrap">春節 +{quote.holidaySurcharge} 元</p> : null}
+        </div>
+      ) : null}
+      <p className="mt-1 whitespace-nowrap text-xs text-zinc-500">預估值僅供參考，實際以跳表為準。</p>
+    </div>
+  );
+}
 
 function tripShareText(order: Order, driverName: string, plate: string) {
   return [
@@ -795,19 +894,27 @@ function TrackingCard({
   }
 
   return (
-    <section className="space-y-4 rounded-3xl bg-white p-5 shadow-sm">
+    <section className="space-y-3 rounded-3xl bg-white p-4 shadow-sm">
       <div className="flex items-start justify-between gap-3">
-        <div>
-          <p className="text-sm text-zinc-500">訂單 #{String(order.id).slice(0, 8)} · {formatTime(order.createdAt)}</p>
-          <h2 className="mt-1 text-lg font-bold">{order.pickup}{order.dropoff ? ` → ${order.dropoff}` : ""}</h2>
+        <div className="min-w-0">
+          <p className="whitespace-nowrap text-sm text-zinc-500">訂單 #{String(order.id).slice(0, 8)} · {formatTime(order.createdAt)}</p>
+          <h2 className="mt-1 truncate text-lg font-bold">{order.pickup}{order.dropoff ? ` → ${order.dropoff}` : ""}</h2>
         </div>
         <StatusBadge status={order.status} />
       </div>
 
       {order.lineDisplayName ? <p className="text-sm text-zinc-600">乘客 {order.lineDisplayName}（LINE）</p> : null}
-      <p className={`rounded-2xl p-3 text-sm ${order.status === "accepted" ? "bg-sky-50 font-medium text-sky-950" : "bg-amber-50 text-amber-950"}`}>
-        {orderStatusHint(order.status)}
-      </p>
+      {order.status === "pending" ? (
+        <p className="flex items-center justify-center gap-2 rounded-2xl bg-amber-50 px-3 py-3 text-sm font-semibold text-amber-950">
+          <LoaderCircle className="size-4 animate-spin" />
+          <span className="size-2 animate-pulse rounded-full bg-amber-500" />
+          <span className="whitespace-nowrap">正在搜尋附近司機…</span>
+        </p>
+      ) : (
+        <p className={`rounded-2xl p-3 text-sm ${order.status === "accepted" ? "bg-sky-50 font-medium text-sky-950" : "bg-amber-50 text-amber-950"}`}>
+          {orderStatusHint(order.status)}
+        </p>
+      )}
       {order.status === "cancelled" && order.cancelReason ? (
         <p className="text-sm text-zinc-500">取消原因：{order.cancelReason}</p>
       ) : null}
@@ -838,19 +945,19 @@ function TrackingCard({
       ) : null}
 
       {order.status === "cancelled" ? null : (
-        <ol className="space-y-3">
+        <ol className="space-y-2">
           {STEPS.map((step, index) => {
             const reached = index <= currentIndex;
             return (
-              <li key={step.status} className="flex items-center gap-3">
+              <li key={step.status} className="flex items-center gap-2">
                 <span
-                  className={`grid size-7 shrink-0 place-items-center rounded-full text-xs font-bold ${
+                  className={`grid size-6 shrink-0 place-items-center rounded-full text-xs font-bold ${
                     reached ? "bg-emerald-500 text-white" : "bg-zinc-100 text-zinc-400"
                   } ${index === currentIndex && !done ? "ring-4 ring-emerald-100" : ""}`}
                 >
-                  {reached ? <Check className="size-4" /> : index + 1}
+                  {reached ? <Check className="size-3.5" /> : index + 1}
                 </span>
-                <span className={reached ? "font-medium text-zinc-900" : "text-zinc-400"}>{step.label}</span>
+                <span className={`whitespace-nowrap text-sm ${reached ? "font-medium text-zinc-900" : "text-zinc-400"}`}>{step.label}</span>
               </li>
             );
           })}
@@ -900,7 +1007,7 @@ function TrackingCard({
         </div>
       ) : (
         <div className="rounded-2xl bg-zinc-50 p-3">
-          <MeterFare quote={quote} rateLabel={fareRate(fleet.fare, new Date(order.createdAt)).rateLabel} amount={order.estimatedFare ?? quote?.fare ?? null} />
+          <CompactMeterFare quote={quote} amount={order.estimatedFare ?? quote?.fare ?? null} />
         </div>
       )}
 
@@ -916,7 +1023,7 @@ function TrackingCard({
                   key={reason}
                   type="button"
                   onClick={() => setCancelReason(reason)}
-                  className={`h-11 rounded-xl text-sm font-semibold ${cancelReason === reason ? "bg-zinc-900 text-white" : "bg-white text-zinc-700 ring-1 ring-zinc-200"}`}
+                  className={`h-11 whitespace-nowrap rounded-xl text-sm font-semibold ${cancelReason === reason ? "bg-zinc-900 text-white" : "bg-white text-zinc-700 ring-1 ring-zinc-200"}`}
                 >
                   {reason}
                 </button>
@@ -933,15 +1040,17 @@ function TrackingCard({
             </div>
           </div>
         ) : (
-          <button type="button" onClick={() => setCancelOpen(true)} className="h-12 w-full rounded-2xl bg-white font-semibold text-rose-700 ring-1 ring-rose-200">
+          <button type="button" onClick={() => setCancelOpen(true)} className="h-12 w-full whitespace-nowrap rounded-2xl bg-white font-semibold text-rose-700 ring-1 ring-rose-200">
             取消叫車
           </button>
         )
       ) : null}
 
-      <button type="button" onClick={onNew} className="h-12 w-full rounded-2xl bg-zinc-900 font-semibold text-white">
-        {done ? "再叫一台車" : "叫另一台車"}
-      </button>
+      {order.status === "pending" ? null : (
+        <button type="button" onClick={onNew} className="h-12 w-full whitespace-nowrap rounded-2xl bg-zinc-900 font-semibold text-white">
+          {done ? "再叫一台車" : "叫另一台車"}
+        </button>
+      )}
     </section>
   );
 }

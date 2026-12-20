@@ -79,7 +79,7 @@ export function PassengerHistory({
           <button
             type="button"
             onClick={() => onRepeat(order)}
-            className="mt-3 h-12 w-full rounded-2xl bg-amber-400 text-base font-bold text-zinc-950"
+            className="mt-3 h-12 w-full whitespace-nowrap rounded-2xl bg-amber-400 text-base font-bold text-zinc-950"
           >
             再叫一次
           </button>
@@ -117,7 +117,7 @@ export function PassengerSettings({
       <input className="input h-12" placeholder="預設稱呼" value={draft.displayName} onChange={(e) => setDraft({ ...draft, displayName: e.target.value })} />
       <input className="input h-12" placeholder="聯絡電話（選填）" value={draft.phone} onChange={(e) => setDraft({ ...draft, phone: e.target.value })} />
       <input className="input h-12" placeholder="預設乘車備註" value={draft.defaultNote} onChange={(e) => setDraft({ ...draft, defaultNote: e.target.value })} />
-      <button type="button" onClick={() => void persistProfile().catch((err: Error) => setMessage(err.message))} className="h-12 w-full rounded-2xl bg-zinc-900 font-semibold text-white">
+      <button type="button" onClick={() => void persistProfile().catch((err: Error) => setMessage(err.message))} className="h-12 w-full whitespace-nowrap rounded-2xl bg-zinc-900 font-semibold text-white">
         儲存設定
       </button>
       {message ? <p className="text-center text-sm text-zinc-600">{message}</p> : null}
@@ -210,13 +210,13 @@ export function PassengerAddresses({
           value={place.address}
           onChange={(e) => setPlace({ address: e.target.value, lat: null, lng: null })}
         />
-        <button type="button" onClick={() => setPicking(true)} className="h-12 w-full rounded-2xl bg-sky-50 font-semibold text-sky-900">
+        <button type="button" onClick={() => setPicking(true)} className="h-12 w-full whitespace-nowrap rounded-2xl bg-sky-50 font-semibold text-sky-900">
           用地圖搜尋或點選
         </button>
         {place.address && (place.lat == null || place.lng == null) ? (
           <p className="text-sm text-amber-800">目前只有地址文字。地圖搜尋或定位失敗時，仍可先儲存，之後再補座標。</p>
         ) : null}
-        <button type="button" onClick={() => void saveAddress().catch((err: Error) => setMessage(err.message))} className="h-12 w-full rounded-2xl bg-amber-400 font-bold text-zinc-950">
+        <button type="button" onClick={() => void saveAddress().catch((err: Error) => setMessage(err.message))} className="h-12 w-full whitespace-nowrap rounded-2xl bg-amber-400 font-bold text-zinc-950">
           {editing ? "更新地址" : "新增地址"}
         </button>
       </section>
