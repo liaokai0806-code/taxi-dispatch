@@ -9,7 +9,7 @@ const LINKS = [
   { href: "/admin", label: "中控台" },
 ] as const;
 
-export function RoleSwitch() {
+export function RoleSwitch({ compact }: { compact?: boolean }) {
   const pathname = usePathname();
   const fleet = useSearchParams().get("fleet");
 
@@ -23,7 +23,7 @@ export function RoleSwitch() {
             key={link.href}
             href={href}
             aria-current={active ? "page" : undefined}
-            className={`rounded-xl px-2 py-2 text-center text-sm font-semibold ${
+            className={`whitespace-nowrap rounded-xl px-2 text-center font-semibold ${compact ? "py-1 text-xs" : "py-2 text-sm"} ${
               active ? "bg-amber-400 text-zinc-950" : "text-white hover:bg-white/10"
             }`}
           >

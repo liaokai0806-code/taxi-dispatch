@@ -2,11 +2,16 @@
 
 import { useEffect, useState, useSyncExternalStore, type FormEvent, type ReactNode } from "react";
 import {
+  ArrowLeft,
+  Bookmark,
   CarTaxiFront,
   Check,
+  CircleHelp,
   Copy,
   Crosshair,
+  Landmark as LandmarkIcon,
   LoaderCircle,
+  Map,
   MapPin,
   MessageCircle,
   Minus,
@@ -25,7 +30,7 @@ import { DEFAULT_FLEET_CODE, lineHref, matchDriver, placePoint, type Fleet, type
 import { formatCurrency, formatTime } from "@/lib/format";
 import { hasPoint, reversePlace, searchPlaces, type GeoPlace } from "@/lib/geo";
 import {
-  carTypeLabel,
+  carTypeShortLabel,
   displayPlaceName,
   encodeTripCoords,
   findLandmarkByAnyName,
@@ -143,7 +148,7 @@ function QtyStepper({
   );
 }
 
-function LanguageSwitcher({ lang, onChange }: { lang: PassengerLang; onChange: (lang: PassengerLang) => void }) {
+function LanguageSwitcher({ lang, onChange, compact }: { lang: PassengerLang; onChange: (lang: PassengerLang) => void; compact?: boolean }) {
   return (
     <div className="grid grid-cols-4 gap-1 rounded-2xl bg-white/10 p-1">
       {LANG_SWITCH.map((item) => (
@@ -151,11 +156,27 @@ function LanguageSwitcher({ lang, onChange }: { lang: PassengerLang; onChange: (
           key={item.id}
           type="button"
           onClick={() => onChange(item.id)}
-          className={`h-10 whitespace-nowrap rounded-xl text-xs font-semibold ${lang === item.id ? "bg-amber-400 text-zinc-950" : "text-white"}`}
+          className={`whitespace-nowrap rounded-xl text-xs font-semibold ${compact ? "h-8" : "h-10"} ${lang === item.id ? "bg-amber-400 text-zinc-950" : "text-white"}`}
         >
           {item.label}
         </button>
       ))}
+    </div>
+  );
+}
+
+function Sheet({ title, onClose, closeLabel, children }: { title: string; onClose: () => void; closeLabel: string; children: ReactNode }) {
+  return (
+    <div className="fixed inset-0 z-40 flex items-end bg-zinc-950/50 p-3">
+      <div className="mx-auto w-full max-w-md space-y-3 rounded-3xl bg-white p-4">
+        <div className="flex items-center justify-between gap-3">
+          <h2 className="whitespace-nowrap text-base font-bold">{title}</h2>
+          <button type="button" onClick={onClose} className="h-9 whitespace-nowrap px-2 text-sm text-zinc-500">
+            {closeLabel}
+          </button>
+        </div>
+        {children}
+      </div>
     </div>
   );
 }
@@ -207,6 +228,10 @@ function BookingView({ fleet, unknownCode, fromLine }: { fleet: Fleet; unknownCo
   const [locateHint, setLocateHint] = useState<string | null>(null);
   const [tab, setTab] = useState<"book" | "addresses" | "history" | "settings">("book");
   const [picker, setPicker] = useState<"pickup" | "dropoff" | null>(null);
+  const [savedFor, setSavedFor] = useState<"pickup" | "dropoff" | null>(null);
+  const [landmarkFor, setLandmarkFor] = useState<"pickup" | "dropoff" | null>(null);
+  const [fareOpen, setFareOpen] = useState(false);
+  const [luggageOpen, setLuggageOpen] = useState(false);
   const [profile, setProfile] = useState<PassengerProfile>({ displayName: "", phone: "", defaultNote: "" });
   const [addresses, setAddresses] = useState<SavedAddress[]>([]);
   const [pKey, setPKey] = useState("");
@@ -228,6 +253,7 @@ function BookingView({ fleet, unknownCode, fromLine }: { fleet: Fleet; unknownCo
   const distanceKm = manualKm ?? autoKm ?? DEFAULT_KM;
   const estimate = quoteTrip(fleet.fare, distanceKm, pricedAt);
   const quotedFare = estimate.fare + (priority ? PRIORITY_FEE : 0);
+  const bookingLocked = tab === "book" && !current && !tripEnded && line.ready && !trackingLoading;
 
   useEffect(() => {
     if (!line.ready) return;
@@ -388,36 +414,36 @@ function BookingView({ fleet, unknownCode, fromLine }: { fleet: Fleet; unknownCo
   }, [tripEnded, current?.id]);
 
   return (
-    <div className={`min-h-screen bg-[#f4f1ea] ${tab === "book" && !current ? "pb-56" : "pb-56"}`}>
-      <header className={`bg-[#1c1915] px-4 text-white ${tab === "book" && !current ? "pt-2 pb-2" : "pt-5 pb-8"}`}>
-        <div className="mx-auto flex max-w-md items-center gap-3">
-          <span className={`grid place-items-center rounded-2xl ${tab === "book" && !current ? "size-8" : "size-10"}`} style={{ backgroundColor: fleet.brandColor }}>
-            <CarTaxiFront className={`${tab === "book" && !current ? "size-4" : "size-5"} text-zinc-950`} />
+    <div className={bookingLocked ? "flex h-[100dvh] flex-col overflow-hidden bg-[#f4f1ea]" : "min-h-screen bg-[#f4f1ea] pb-56"}>
+      <header className={`shrink-0 bg-[#1c1915] text-white ${bookingLocked ? "px-3 pt-1.5 pb-1.5" : tab === "book" && !current ? "px-4 pt-2 pb-2" : "px-4 pt-5 pb-8"}`}>
+        <div className="mx-auto flex max-w-md items-center gap-2">
+          <span className={`grid place-items-center rounded-2xl ${bookingLocked || (tab === "book" && !current) ? "size-8" : "size-10"}`} style={{ backgroundColor: fleet.brandColor }}>
+            <CarTaxiFront className={`${bookingLocked || (tab === "book" && !current) ? "size-4" : "size-5"} text-zinc-950`} />
           </span>
-          <div className="flex-1">
-            <h1 className="text-lg font-bold">{fleet.name}</h1>
-            {tab === "book" && !current ? null : <p className="text-sm text-zinc-300">{fleet.tagline}</p>}
+          <div className="min-w-0 flex-1">
+            <h1 className="truncate text-base font-bold whitespace-nowrap">{fleet.name}</h1>
+            {bookingLocked || (tab === "book" && !current) ? null : <p className="text-sm text-zinc-300">{fleet.tagline}</p>}
           </div>
         </div>
-        <div className={`mx-auto max-w-md space-y-2 ${tab === "book" && !current ? "mt-2" : "mt-3"}`}>
-          <LanguageSwitcher lang={lang} onChange={setLang} />
-          <RoleSwitch />
+        <div className={`mx-auto max-w-md ${bookingLocked ? "mt-1.5 space-y-1" : tab === "book" && !current ? "mt-2 space-y-2" : "mt-3 space-y-2"}`}>
+          <LanguageSwitcher lang={lang} onChange={setLang} compact={bookingLocked} />
+          <RoleSwitch compact={bookingLocked} />
         </div>
       </header>
 
-      <main className={`mx-auto max-w-md space-y-3 px-4 ${tab === "book" && !current ? "mt-2" : "-mt-5"}`}>
+      <main className={bookingLocked ? "mx-auto flex min-h-0 w-full max-w-md flex-1 flex-col overflow-hidden px-3 py-1.5" : `mx-auto max-w-md space-y-3 px-4 ${tab === "book" && !current ? "mt-2" : "-mt-5"}`}>
         {unknownCode ? (
           <ErrorBox message={t("fleetMissing", { code: unknownCode, name: fleet.name })} />
         ) : null}
         {line.profile ? (
-          <div className="flex items-center gap-2 rounded-2xl bg-[#06c755] px-4 py-3 text-sm font-medium text-white shadow">
-            <MessageCircle className="size-5" />
-            {t("lineLoggedIn", { name: line.profile.displayName })}
+          <div className={`flex items-center gap-2 rounded-2xl bg-[#06c755] font-medium text-white shadow ${bookingLocked ? "px-3 py-1.5 text-xs" : "px-4 py-3 text-sm"}`}>
+            <MessageCircle className={bookingLocked ? "size-4" : "size-5"} />
+            <span className="truncate whitespace-nowrap">{t("lineLoggedIn", { name: line.profile.displayName })}</span>
           </div>
         ) : viaLine ? (
-          <div className="flex items-center gap-2 rounded-2xl bg-[#06c755] px-4 py-3 text-sm font-medium text-white shadow">
-            <MessageCircle className="size-5" />
-            {t("lineQuick")}
+          <div className={`flex items-center gap-2 rounded-2xl bg-[#06c755] font-medium text-white shadow ${bookingLocked ? "px-3 py-1.5 text-xs" : "px-4 py-3 text-sm"}`}>
+            <MessageCircle className={bookingLocked ? "size-4" : "size-5"} />
+            <span className="truncate whitespace-nowrap">{t("lineQuick")}</span>
           </div>
         ) : null}
         {line.error ? <ErrorBox message={line.error} /> : null}
@@ -485,11 +511,12 @@ function BookingView({ fleet, unknownCode, fromLine }: { fleet: Fleet; unknownCo
               }
               void handleSubmit(event);
             }}
-            className="space-y-2"
+            className={bookingLocked ? "flex min-h-0 flex-1 flex-col" : "space-y-2"}
           >
+            <div className={bookingLocked ? "min-h-0 flex-1 space-y-1.5 overflow-hidden" : "space-y-2"}>
             {step === 1 ? (
               <>
-                <div className="grid grid-cols-2 gap-2 rounded-2xl bg-white p-1 shadow-sm">
+                <div className="grid grid-cols-2 gap-1.5 rounded-2xl bg-white p-1 shadow-sm">
                   {(
                     [
                       ["now", t("rideNow")],
@@ -503,16 +530,16 @@ function BookingView({ fleet, unknownCode, fromLine }: { fleet: Fleet; unknownCo
                         setRideWhen(key);
                         if (key === "later") setScheduleAt((current) => current || defaultScheduleValue());
                       }}
-                      className={`h-10 whitespace-nowrap rounded-xl text-sm font-bold ${rideWhen === key ? "bg-zinc-900 text-white" : "text-zinc-600"}`}
+                      className={`h-9 whitespace-nowrap rounded-xl text-sm font-bold ${rideWhen === key ? "bg-zinc-900 text-white" : "text-zinc-600"}`}
                     >
                       {label}
                     </button>
                   ))}
                 </div>
                 {rideWhen === "later" ? (
-                  <input type="datetime-local" className="input h-10" value={scheduleAt} onChange={(e) => setScheduleAt(e.target.value)} aria-label={t("scheduleTime")} />
+                  <input type="datetime-local" className="input h-9" value={scheduleAt} onChange={(e) => setScheduleAt(e.target.value)} aria-label={t("scheduleTime")} />
                 ) : null}
-                <section className="space-y-2 rounded-2xl bg-white p-2.5 shadow-sm">
+                <section className="space-y-1.5 rounded-2xl bg-white p-2 shadow-sm">
                   <PlaceField
                     compact
                     label={t("pickup")}
@@ -529,6 +556,8 @@ function BookingView({ fleet, unknownCode, fromLine }: { fleet: Fleet; unknownCo
                     onPickSaved={(item) => applyPlace("pickup", { address: item.address, lat: item.lat ?? null, lng: item.lng ?? null })}
                     onPickLandmark={(name) => applyPlace("pickup", resolvePlace(name, fleet, addresses))}
                     onOpenMap={() => setPicker("pickup")}
+                    onOpenSaved={() => setSavedFor("pickup")}
+                    onOpenLandmarks={() => setLandmarkFor("pickup")}
                     onLocate={locatePickup}
                     locating={locating}
                     locateHint={locateHint}
@@ -549,67 +578,71 @@ function BookingView({ fleet, unknownCode, fromLine }: { fleet: Fleet; unknownCo
                     onPickSaved={(item) => applyPlace("dropoff", { address: item.address, lat: item.lat ?? null, lng: item.lng ?? null })}
                     onPickLandmark={(name) => applyPlace("dropoff", resolvePlace(name, fleet, addresses))}
                     onOpenMap={() => setPicker("dropoff")}
+                    onOpenSaved={() => setSavedFor("dropoff")}
+                    onOpenLandmarks={() => setLandmarkFor("dropoff")}
                   />
                 </section>
 
                 {bothChosen ? (
                   <section className="rounded-2xl bg-zinc-900 px-3 py-2 text-white shadow-sm">
                     <div className="flex items-center justify-between gap-2">
-                      <div>
-                        <p className="text-xs text-amber-200">{t("kmUnit", { km: distanceKm.toFixed(1), rate: estimate.rate === "night" ? t("meterNight") : t("meterDay") })}</p>
-                        <p className="text-lg font-bold text-amber-300">{t("estimate", { fare: formatCurrency(estimate.fare) })}</p>
-                      </div>
-                      <div className="flex items-center gap-1">
-                        <button type="button" onClick={() => adjustKm(-0.5)} className="grid size-9 place-items-center rounded-full bg-white/10" aria-label={t("decreaseKm")}>
-                          <Minus className="size-4" />
-                        </button>
-                        <span className="w-12 text-center text-sm">{distanceKm.toFixed(1)}</span>
-                        <button type="button" onClick={() => adjustKm(0.5)} className="grid size-9 place-items-center rounded-full bg-white/10" aria-label={t("increaseKm")}>
-                          <Plus className="size-4" />
-                        </button>
-                      </div>
+                      <p className="whitespace-nowrap text-sm font-bold text-amber-300">
+                        {t("aboutKm", { km: distanceKm.toFixed(1) })} ｜ {t("estimate", { fare: formatCurrency(estimate.fare) })}
+                      </p>
+                      <button type="button" onClick={() => setFareOpen(true)} className="grid size-8 shrink-0 place-items-center rounded-full bg-white/10" aria-label={t("fareDetail")}>
+                        <CircleHelp className="size-4" />
+                      </button>
                     </div>
-                    <p className="whitespace-nowrap text-[11px] text-zinc-400">{t("fareNote")}</p>
+                    <div className="mt-1 flex items-center justify-end gap-1">
+                      <button type="button" onClick={() => adjustKm(-0.5)} className="grid size-8 place-items-center rounded-full bg-white/10" aria-label={t("decreaseKm")}>
+                        <Minus className="size-4" />
+                      </button>
+                      <span className="w-10 text-center text-sm whitespace-nowrap">{distanceKm.toFixed(1)}</span>
+                      <button type="button" onClick={() => adjustKm(0.5)} className="grid size-8 place-items-center rounded-full bg-white/10" aria-label={t("increaseKm")}>
+                        <Plus className="size-4" />
+                      </button>
+                    </div>
                   </section>
                 ) : (
-                  <p className="whitespace-nowrap rounded-2xl bg-white px-3 py-2 text-sm text-zinc-500 shadow-sm">{t("fareHint")}</p>
+                  <p className="truncate whitespace-nowrap rounded-2xl bg-white px-3 py-2 text-sm text-zinc-500 shadow-sm">{t("fareHint")}</p>
                 )}
               </>
             ) : (
               <>
-                <button type="button" onClick={() => setStep(1)} className="h-11 w-full whitespace-nowrap rounded-2xl bg-white text-sm font-semibold text-zinc-800 shadow-sm">
-                  {t("backAddress")}
-                </button>
-                <div className="rounded-2xl bg-zinc-900 px-3 py-3 text-white shadow-sm">
-                  <p className="truncate text-sm font-semibold">
-                    {displayPlaceName(pickup.address, lang, fleet.landmarks)} → {displayPlaceName(dropoff.address, lang, fleet.landmarks)}
-                  </p>
-                  <p className="mt-1 text-xs text-amber-200">
-                    {rideWhen === "later" ? `${t("reserved", { time: formatScheduleLabel(scheduleAt) })} · ` : `${t("nowRide")} · `}
-                    {t("aboutKm", { km: distanceKm.toFixed(1) })} · {t("estimate", { fare: formatCurrency(quotedFare) })}
+                <div className="flex items-center gap-2">
+                  <button type="button" onClick={() => setStep(1)} className="flex h-9 shrink-0 items-center gap-1 whitespace-nowrap rounded-xl bg-white px-2 text-sm font-semibold text-zinc-800 shadow-sm">
+                    <ArrowLeft className="size-4" />
+                    {t("back")}
+                  </button>
+                  <p className="min-w-0 flex-1 truncate whitespace-nowrap rounded-xl bg-zinc-900 px-2 py-2 text-xs font-semibold text-white">
+                    {displayPlaceName(pickup.address, lang, fleet.landmarks)} → {displayPlaceName(dropoff.address, lang, fleet.landmarks)}｜{formatCurrency(quotedFare)}
                   </p>
                 </div>
-                <section className="rounded-2xl bg-white p-3 shadow-sm">
-                  <p className="mb-2 text-sm font-medium text-zinc-600">{t("carType")}</p>
-                  <div className="flex gap-1.5 overflow-x-auto">
+                <section className="rounded-2xl bg-white p-2 shadow-sm">
+                  <div className="flex items-center gap-1.5">
                     {CAR_TYPES.map((item) => (
                       <button
                         key={item}
                         type="button"
                         onClick={() => setCarType(item)}
-                        className={`h-10 shrink-0 whitespace-nowrap rounded-full px-3 text-sm font-semibold ${carType === item ? "bg-zinc-900 text-white" : "bg-zinc-100 text-zinc-700"}`}
+                        className={`h-9 min-w-0 flex-1 whitespace-nowrap rounded-full px-1 text-xs font-semibold ${carType === item ? "bg-zinc-900 text-white" : "bg-zinc-100 text-zinc-700"}`}
                       >
-                        {carTypeLabel(item, lang)}
+                        {carTypeShortLabel(item, lang)}
                       </button>
                     ))}
-                  </div>
-                  <div className="mt-2">
-                    <QtyStepper label={t("carCount")} value={carCount} min={1} max={5} onChange={setCarCount} t={t} />
+                    <div className="flex shrink-0 items-center gap-0.5">
+                      <button type="button" onClick={() => setCarCount((count) => Math.max(1, count - 1))} className="grid size-8 place-items-center rounded-full bg-zinc-100" aria-label={t("decrease", { label: t("carCount") })}>
+                        <Minus className="size-4" />
+                      </button>
+                      <span className="w-5 text-center text-sm font-bold">{carCount}</span>
+                      <button type="button" onClick={() => setCarCount((count) => Math.min(5, count + 1))} className="grid size-8 place-items-center rounded-full bg-zinc-100" aria-label={t("increase", { label: t("carCount") })}>
+                        <Plus className="size-4" />
+                      </button>
+                    </div>
                   </div>
                 </section>
-                <section className="rounded-2xl bg-white p-3 shadow-sm">
-                  <p className="mb-2 text-sm font-medium text-zinc-600">{t("needs")}</p>
-                  <div className="flex flex-wrap gap-1.5">
+                <section className="rounded-2xl bg-white p-2 shadow-sm">
+                  <div className="flex gap-1.5 overflow-x-auto">
                     {SERVICE_TAGS.map((tag) => {
                       const on = needs.includes(tag);
                       return (
@@ -617,59 +650,58 @@ function BookingView({ fleet, unknownCode, fromLine }: { fleet: Fleet; unknownCo
                           key={tag}
                           type="button"
                           onClick={() => {
-                            setNeeds((current) => (on ? current.filter((item) => item !== tag) : [...current, tag]));
-                            if (tag === "行李" && !on) {
-                              setLargeBags((count) => count || 1);
+                            if (tag === "行李") {
+                              if (!on) {
+                                setNeeds((current) => [...current, tag]);
+                                setLargeBags((count) => count || 1);
+                                setLuggageOpen(true);
+                              } else {
+                                setLuggageOpen(true);
+                              }
+                              return;
                             }
+                            setNeeds((current) => (on ? current.filter((item) => item !== tag) : [...current, tag]));
                           }}
-                          className={`h-9 whitespace-nowrap rounded-full px-3 text-sm font-semibold ${on ? "bg-zinc-900 text-white" : "bg-zinc-100 text-zinc-700"}`}
+                          className={`h-8 shrink-0 whitespace-nowrap rounded-full px-2.5 text-xs font-semibold ${on ? "bg-zinc-900 text-white" : "bg-zinc-100 text-zinc-700"}`}
                         >
-                          {needLabel(tag, lang)}
+                          {tag === "行李" && on ? `${needLabel(tag, lang)} ${largeBags}/${smallBags}` : needLabel(tag, lang)}
                         </button>
                       );
                     })}
                   </div>
-                  {needs.includes("行李") ? (
-                    <div className="mt-2 space-y-1.5 rounded-xl bg-zinc-50 p-2">
-                      <QtyStepper label={t("luggageLarge")} value={largeBags} min={0} max={9} onChange={setLargeBags} t={t} />
-                      <QtyStepper label={t("luggageSmall")} value={smallBags} min={0} max={9} onChange={setSmallBags} t={t} />
-                    </div>
-                  ) : null}
                 </section>
-                <section className="rounded-2xl bg-white p-3 shadow-sm">
-                  <p className="mb-2 text-sm font-medium text-zinc-600">{t("payment")}</p>
-                  <div className="grid grid-cols-3 gap-1.5">
-                    {PAYMENTS.map((item) => (
-                      <button
-                        key={item.id}
-                        type="button"
-                        onClick={() => setPaymentType(item.id)}
-                        className={`h-11 whitespace-nowrap rounded-xl px-1 text-[11px] font-semibold ${paymentType === item.id ? "bg-amber-400 text-zinc-950" : "bg-zinc-100 text-zinc-700"}`}
-                      >
-                        {t(item.key)}
-                      </button>
-                    ))}
-                  </div>
-                </section>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {PAYMENTS.map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => setPaymentType(item.id)}
+                      className={`h-10 whitespace-nowrap rounded-xl px-1 text-xs font-semibold ${paymentType === item.id ? "bg-amber-400 text-zinc-950" : "bg-white text-zinc-700 shadow-sm"}`}
+                    >
+                      {t(item.key)}
+                    </button>
+                  ))}
+                </div>
                 <button
                   type="button"
                   onClick={() => setPriority((current) => !current)}
-                  className={`flex h-12 w-full items-center justify-between rounded-2xl px-4 text-sm font-bold ${priority ? "bg-amber-400 text-zinc-950" : "bg-white text-zinc-800 shadow-sm"}`}
+                  className={`flex h-10 w-full items-center justify-between rounded-2xl px-3 text-sm font-bold ${priority ? "bg-amber-400 text-zinc-950" : "bg-white text-zinc-800 shadow-sm"}`}
                 >
                   <span className="whitespace-nowrap">{t("priority")}</span>
                   <span className="whitespace-nowrap">{priority ? t("priorityOn") : t("priorityOff")}</span>
                 </button>
-                <input value={note} onChange={(e) => setNote(e.target.value)} placeholder={t("notePlaceholder")} className="input" />
+                <input value={note} onChange={(e) => setNote(e.target.value)} placeholder={t("notePlaceholder")} className="input h-10" />
               </>
             )}
+            </div>
 
-            {formError ? <ErrorBox message={formError} /> : null}
+            {formError ? <p className="truncate whitespace-nowrap px-1 text-xs text-rose-600">{formError}</p> : null}
 
-            <div className="fixed inset-x-0 bottom-[4.5rem] z-10 border-t border-zinc-200 bg-white/95 px-4 pt-2 pb-2 backdrop-blur">
+            <div className={bookingLocked ? "shrink-0 pt-1.5" : "fixed inset-x-0 bottom-[4.5rem] z-10 border-t border-zinc-200 bg-white/95 px-4 pt-2 pb-2 backdrop-blur"}>
               <button
                 type="submit"
                 disabled={submitting || bookingClosed || (step === 1 && !bothChosen)}
-                className="mx-auto flex h-14 w-full max-w-md items-center justify-center gap-2 whitespace-nowrap rounded-2xl bg-amber-400 px-2 text-sm font-bold text-zinc-950 shadow-lg shadow-amber-500/30 active:scale-[0.99] disabled:opacity-60"
+                className="mx-auto flex h-12 w-full max-w-md items-center justify-center gap-2 whitespace-nowrap rounded-2xl bg-amber-400 px-2 text-sm font-bold text-zinc-950 shadow-lg shadow-amber-500/30 active:scale-[0.99] disabled:opacity-60"
               >
                 {submitting ? <LoaderCircle className="size-5 animate-spin" /> : <Navigation className="size-5" />}
                 {step === 1 ? (bothChosen ? t("nextStep") : t("needPlaces")) : submitting ? t("submitting") : t("confirmRide", { fare: formatCurrency(quotedFare) })}
@@ -678,7 +710,7 @@ function BookingView({ fleet, unknownCode, fromLine }: { fleet: Fleet; unknownCo
           </form>
         )}
       </main>
-      <nav className="fixed inset-x-0 bottom-0 z-20 border-t border-zinc-200 bg-white px-2 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
+      <nav className={bookingLocked ? "shrink-0 border-t border-zinc-200 bg-white px-2 pt-1.5 pb-[max(0.4rem,env(safe-area-inset-bottom))]" : "fixed inset-x-0 bottom-0 z-20 border-t border-zinc-200 bg-white px-2 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]"}>
         <div className="mx-auto grid max-w-md grid-cols-4 gap-1">
           {(
             [
@@ -693,7 +725,7 @@ function BookingView({ fleet, unknownCode, fromLine }: { fleet: Fleet; unknownCo
               type="button"
               aria-label={name}
               onClick={() => setTab(key)}
-              className={`h-12 whitespace-nowrap rounded-xl text-sm font-semibold ${tab === key ? "bg-zinc-900 text-white" : "text-zinc-600"}`}
+              className={`${bookingLocked ? "h-10" : "h-12"} whitespace-nowrap rounded-xl text-sm font-semibold ${tab === key ? "bg-zinc-900 text-white" : "text-zinc-600"}`}
             >
               {label}
             </button>
@@ -714,19 +746,81 @@ function BookingView({ fleet, unknownCode, fromLine }: { fleet: Fleet; unknownCo
           }}
         />
       ) : null}
+      {savedFor ? (
+        <Sheet title={t("savedBtn")} closeLabel={t("close")} onClose={() => setSavedFor(null)}>
+          {addresses.length ? (
+            <div className="space-y-2">
+              {addresses.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => {
+                    applyPlace(savedFor, { address: item.address, lat: item.lat ?? null, lng: item.lng ?? null });
+                    setSavedFor(null);
+                  }}
+                  className="w-full rounded-2xl bg-zinc-50 px-3 py-3 text-left"
+                >
+                  <b className="whitespace-nowrap">{item.label}</b>
+                  <span className="mt-0.5 block truncate text-sm text-zinc-500">{displayPlaceName(item.address, lang, fleet.landmarks)}</span>
+                </button>
+              ))}
+            </div>
+          ) : (
+            <p className="whitespace-nowrap text-sm text-zinc-500">{t("noSaved")}</p>
+          )}
+        </Sheet>
+      ) : null}
+      {landmarkFor ? (
+        <Sheet title={t("landmarkBtn")} closeLabel={t("close")} onClose={() => setLandmarkFor(null)}>
+          <div className="flex flex-wrap gap-2">
+            {fleet.landmarks.map((mark) => (
+              <button
+                key={mark.name}
+                type="button"
+                onClick={() => {
+                  applyPlace(landmarkFor, resolvePlace(mark.name, fleet, addresses));
+                  setLandmarkFor(null);
+                }}
+                className="whitespace-nowrap rounded-full bg-zinc-100 px-3 py-2 text-sm font-semibold text-zinc-800"
+              >
+                {displayPlaceName(mark.name, lang, fleet.landmarks)}
+              </button>
+            ))}
+          </div>
+        </Sheet>
+      ) : null}
+      {fareOpen ? (
+        <Sheet title={t("fareDetail")} closeLabel={t("close")} onClose={() => setFareOpen(false)}>
+          <CompactMeterFare quote={estimate} amount={quotedFare} t={t} />
+        </Sheet>
+      ) : null}
+      {luggageOpen ? (
+        <Sheet title={t("luggageTitle")} closeLabel={t("close")} onClose={() => setLuggageOpen(false)}>
+          <QtyStepper label={t("luggageLarge")} value={largeBags} min={0} max={9} onChange={setLargeBags} t={t} />
+          <QtyStepper label={t("luggageSmall")} value={smallBags} min={0} max={9} onChange={setSmallBags} t={t} />
+          <button
+            type="button"
+            onClick={() => {
+              if (largeBags === 0 && smallBags === 0) setNeeds((current) => current.filter((item) => item !== "行李"));
+              setLuggageOpen(false);
+            }}
+            className="h-11 w-full whitespace-nowrap rounded-2xl bg-amber-400 font-bold text-zinc-950"
+          >
+            {t("done")}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setNeeds((current) => current.filter((item) => item !== "行李"));
+              setLuggageOpen(false);
+            }}
+            className="h-10 w-full whitespace-nowrap rounded-2xl bg-zinc-100 text-sm font-semibold text-zinc-700"
+          >
+            {t("close")}
+          </button>
+        </Sheet>
+      ) : null}
     </div>
-  );
-}
-
-function Field({ icon, label, children, compact }: { icon: ReactNode; label: string; children: ReactNode; compact?: boolean }) {
-  return (
-    <label className="block">
-      <span className={`${compact ? "mb-1" : "mb-1.5"} flex items-center gap-1.5 text-sm font-medium text-zinc-600`}>
-        <span className="text-zinc-400">{icon}</span>
-        {label}
-      </span>
-      {children}
-    </label>
   );
 }
 
@@ -734,18 +828,16 @@ function PlaceField({
   label,
   tone,
   place,
-  addresses,
   landmarks,
   lang,
   t,
   onChange,
-  onPickSaved,
-  onPickLandmark,
   onOpenMap,
+  onOpenSaved,
+  onOpenLandmarks,
   onLocate,
   locating,
   locateHint,
-  compact,
 }: {
   label: string;
   tone: "pickup" | "dropoff";
@@ -758,6 +850,8 @@ function PlaceField({
   onPickSaved: (item: SavedAddress) => void;
   onPickLandmark: (value: string) => void;
   onOpenMap: () => void;
+  onOpenSaved: () => void;
+  onOpenLandmarks: () => void;
   onLocate?: () => void;
   locating?: boolean;
   locateHint?: string | null;
@@ -766,51 +860,59 @@ function PlaceField({
   const dot = tone === "pickup" ? "text-emerald-600" : "text-rose-600";
   return (
     <div>
-      <Field compact={compact} icon={<MapPin className={`size-5 ${dot}`} />} label={label}>
-        <div className="flex gap-2">
-          <input value={displayPlaceName(place.address, lang, landmarks)} onChange={(e) => onChange(e.target.value)} placeholder={t("addressPlaceholder")} className={`input ${compact ? "h-10" : ""}`} />
-          {onLocate ? (
-            <button
-              type="button"
-              onClick={onLocate}
-              disabled={locating}
-              className={`flex shrink-0 items-center gap-1 rounded-xl bg-emerald-600 px-3 text-sm font-semibold text-white disabled:opacity-60 ${compact ? "h-10" : "h-12"}`}
-            >
-              {locating ? <LoaderCircle className="size-4 animate-spin" /> : <Crosshair className="size-4" />}
-              {t("locate")}
-            </button>
-          ) : null}
-        </div>
-      </Field>
-      {locateHint ? <p className="mt-1 rounded-xl bg-amber-50 px-2 py-1 text-xs text-amber-950">{locateHint}</p> : null}
-      <button type="button" onClick={onOpenMap} className={`mt-1 w-full whitespace-nowrap rounded-xl bg-sky-50 text-sm font-semibold text-sky-900 ${compact ? "h-8" : "h-11"}`}>
-        {t("mapPick")} {label}
-      </button>
-      {!compact && place.address && !hasPoint(place) ? (
-        <p className="mt-2 text-xs text-amber-800">{t("noCoord")}</p>
-      ) : null}
-      {!compact && place.lat != null && place.lng != null ? (
-        <p className="mt-2 text-xs text-zinc-400">{t("coords", { lat: place.lat.toFixed(5), lng: place.lng.toFixed(5) })}</p>
-      ) : null}
-      <div className={`mt-1 flex gap-1.5 ${compact ? "overflow-x-auto pb-0.5" : "flex-wrap"}`}>
-        {addresses.map((item) => (
-          <button key={`${tone}-${item.id}`} type="button" onClick={() => onPickSaved(item)} className={`shrink-0 rounded-full bg-amber-50 text-amber-950 ${compact ? "px-2.5 py-1 text-xs" : "px-3 py-1.5 text-sm"}`}>
-            {item.label}
-          </button>
-        ))}
-        {landmarks.map((mark) => (
-          <button
-            key={mark.name}
-            type="button"
-            onClick={() => onPickLandmark(mark.name)}
-            className={`shrink-0 rounded-full ring-1 transition ${compact ? "px-2.5 py-1 text-xs" : "px-3 py-1.5 text-sm"} ${
-              place.address === mark.name ? "bg-zinc-900 text-white ring-zinc-900" : "bg-zinc-50 text-zinc-700 ring-zinc-200 active:bg-zinc-100"
-            }`}
-          >
-            {displayPlaceName(mark.name, lang, landmarks)}
-          </button>
-        ))}
+      <div className="mb-1 flex items-center gap-1 text-xs font-medium text-zinc-600">
+        <MapPin className={`size-4 ${dot}`} />
+        <span className="whitespace-nowrap">{label}</span>
       </div>
+      <div className="flex items-center gap-1">
+        <input
+          value={displayPlaceName(place.address, lang, landmarks)}
+          onChange={(e) => onChange(e.target.value)}
+          placeholder={t("addressPlaceholder")}
+          className="input h-10 min-w-0 flex-1 px-2 text-sm"
+        />
+        {onLocate ? (
+          <button
+            type="button"
+            onClick={onLocate}
+            disabled={locating}
+            aria-label={t("gpsLocate")}
+            title={t("gpsLocate")}
+            className="grid size-10 shrink-0 place-items-center rounded-xl bg-emerald-600 text-white disabled:opacity-60"
+          >
+            {locating ? <LoaderCircle className="size-4 animate-spin" /> : <Crosshair className="size-4" />}
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={onOpenSaved}
+            aria-label={t("savedBtn")}
+            title={t("savedBtn")}
+            className="grid size-10 shrink-0 place-items-center rounded-xl bg-amber-50 text-amber-950"
+          >
+            <Bookmark className="size-4" />
+          </button>
+        )}
+        <button
+          type="button"
+          onClick={onOpenLandmarks}
+          aria-label={t("landmarkBtn")}
+          title={t("landmarkBtn")}
+          className="grid size-10 shrink-0 place-items-center rounded-xl bg-zinc-100 text-zinc-800"
+        >
+          <LandmarkIcon className="size-4" />
+        </button>
+        <button
+          type="button"
+          onClick={onOpenMap}
+          aria-label={t("mapBtn")}
+          title={t("mapBtn")}
+          className="grid size-10 shrink-0 place-items-center rounded-xl bg-sky-50 text-sky-900"
+        >
+          <Map className="size-4" />
+        </button>
+      </div>
+      {locateHint ? <p className="mt-1 truncate whitespace-nowrap text-[11px] text-amber-800">{locateHint}</p> : null}
     </div>
   );
 }

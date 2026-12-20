@@ -31,6 +31,17 @@ const ZH: Dict = {
   pickup: "上車地點",
   dropoff: "下車地點",
   locate: "定位",
+  gpsLocate: "GPS定位",
+  mapBtn: "地圖",
+  savedBtn: "常用",
+  landmarkBtn: "地標",
+  fareDetail: "車資明細",
+  luggageTitle: "行李數量",
+  done: "完成",
+  noSaved: "還沒有常用地址",
+  sedanShort: "一般",
+  suvShort: "休旅",
+  accessibleShort: "無障礙",
   mapPick: "地圖搜尋或點選",
   addressPlaceholder: "輸入地址，或用地圖／地標選擇",
   fareHint: "選好上下車點後會自動試算車資",
@@ -190,6 +201,17 @@ const EN: Dict = {
   pickup: "Pickup",
   dropoff: "Drop-off",
   locate: "GPS",
+  gpsLocate: "GPS",
+  mapBtn: "Map",
+  savedBtn: "Saved",
+  landmarkBtn: "Marks",
+  fareDetail: "Fare details",
+  luggageTitle: "Luggage",
+  done: "Done",
+  noSaved: "No saved places yet",
+  sedanShort: "Sedan",
+  suvShort: "SUV",
+  accessibleShort: "WAV",
   mapPick: "Search or pick on map",
   addressPlaceholder: "Enter address, map, or landmark",
   fareHint: "Choose both places to estimate the fare",
@@ -349,6 +371,17 @@ const JA: Dict = {
   pickup: "乗車地",
   dropoff: "降車地",
   locate: "現在地",
+  gpsLocate: "GPS",
+  mapBtn: "地図",
+  savedBtn: "登録",
+  landmarkBtn: "目印",
+  fareDetail: "料金詳細",
+  luggageTitle: "荷物の数",
+  done: "完了",
+  noSaved: "登録住所はまだありません",
+  sedanShort: "一般",
+  suvShort: "SUV",
+  accessibleShort: "福祉",
   mapPick: "地図で検索・指定",
   addressPlaceholder: "住所、地図、ランドマーク",
   fareHint: "乗降地を選ぶと料金を試算します",
@@ -508,6 +541,17 @@ const KO: Dict = {
   pickup: "승차지",
   dropoff: "하차지",
   locate: "위치",
+  gpsLocate: "GPS",
+  mapBtn: "지도",
+  savedBtn: "저장",
+  landmarkBtn: "명소",
+  fareDetail: "요금 상세",
+  luggageTitle: "짐 수량",
+  done: "완료",
+  noSaved: "저장된 주소가 없습니다",
+  sedanShort: "일반",
+  suvShort: "SUV",
+  accessibleShort: "휠체어",
   mapPick: "지도에서 검색/선택",
   addressPlaceholder: "주소, 지도, 랜드마크",
   fareHint: "승하차지를 고르면 요금을 계산합니다",
@@ -770,6 +814,12 @@ const NEED_KEYS: Record<string, string> = {
 
 export function carTypeLabel(name: string, lang: PassengerLang) {
   return translate(lang, CAR_KEYS[name] ?? name);
+}
+
+const CAR_SHORT_KEYS: Record<string, string> = { 一般轎車: "sedanShort", 休旅車: "suvShort", 無障礙: "accessibleShort" };
+
+export function carTypeShortLabel(name: string, lang: PassengerLang) {
+  return translate(lang, CAR_SHORT_KEYS[name] ?? name);
 }
 
 export function needLabel(name: string, lang: PassengerLang) {
