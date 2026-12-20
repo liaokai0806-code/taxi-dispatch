@@ -5,6 +5,7 @@ import { Flag, Hand, MapPin, Navigation, RefreshCw, UserCheck } from "lucide-rea
 import { RoleHeader } from "@/components/role-header";
 import { ErrorBox, Loading, RealtimeIndicator, SchemaNotice, StatusBadge } from "@/components/ui";
 import { isActiveDriver, mapsNavUrl, matchDriver, packDriver, type DriverProfile, type Fleet } from "@/lib/fleets";
+import { foreignPassengerLabel, parseTripCoords, visibleDriverNote } from "@/lib/passenger-i18n";
 import { quoteTrip } from "@/src/lib/fare";
 import { formatCurrency, taipeiDayRange } from "@/lib/format";
 import { PAYMENT_LABELS, updateDriverLocation, updateOrder, type Order, type OrdersSchema } from "@/lib/orders";
@@ -15,7 +16,7 @@ import { useLiveOrders } from "@/lib/use-orders";
 type Tab = "pending" | "mine" | "done";
 
 const driverKey = (fleet: Fleet) => `taxi:driver:${fleet.code}`;
-const SERVICE_TAGS = ["大件行李", "寵物友善", "無障礙", "嬰兒推車", "安靜不聊天", "需要收據"] as const;
+const SERVICE_TAGS = ["行李", "大件行李", "寵物友善", "無障礙", "嬰兒推車", "安靜不聊天", "需要收據", "休旅車", "優先叫車"] as const;
 const TAP_LOCK_MS = 900;
 
 function useStoredDriver(fleet: Fleet) {
@@ -46,7 +47,14 @@ function playChime() {
 }
 
 function noteTags(note: string) {
-  return SERVICE_TAGS.filter((tag) => note.includes(tag));
+  const tags = SERVICE_TAGS.filter((tag) => note.includes(tag));
+  if (note.includes("行李:") && !tags.includes("行李")) tags.unshift("行李");
+  return tags;
+}
+
+function navPoint(order: Order, which: "pickup" | "dropoff") {
+  const coords = parseTripCoords(order.note);
+  return which === "pickup" ? coords.pickup : coords.dropoff;
 }
 
 export function DriverApp() {
@@ -402,7 +410,7 @@ function DriverView({ fleet, unknownCode }: { fleet: Fleet; unknownCode: string 
           <div className="mx-auto flex max-w-xl flex-col gap-2">
             {current.status === "accepted" ? (
               <>
-                <a href={mapsNavUrl(current.pickup, fleet.landmarks)} target="_blank" rel="noreferrer" className="flex h-14 items-center justify-center gap-2 rounded-2xl bg-zinc-900 text-lg font-bold text-white">
+                <a href={mapsNavUrl(current.pickup, fleet.landmarks, navPoint(current, "pickup"))} target="_blank" rel="noreferrer" className="flex h-14 items-center justify-center gap-2 rounded-2xl bg-zinc-900 text-lg font-bold text-white">
                   <Navigation className="size-5" />
                   開啟 Google Maps 導航
                 </a>
@@ -428,7 +436,7 @@ function DriverView({ fleet, unknownCode }: { fleet: Fleet; unknownCode: string 
             ) : (
               <>
                 {current.dropoff ? (
-                  <a href={mapsNavUrl(current.dropoff, fleet.landmarks)} target="_blank" rel="noreferrer" className="flex h-14 items-center justify-center gap-2 rounded-2xl bg-zinc-900 text-lg font-bold text-white">
+                  <a href={mapsNavUrl(current.dropoff, fleet.landmarks, navPoint(current, "dropoff"))} target="_blank" rel="noreferrer" className="flex h-14 items-center justify-center gap-2 rounded-2xl bg-zinc-900 text-lg font-bold text-white">
                     <Navigation className="size-5" />
                     開啟 Google Maps 導航（目的地）
                   </a>
@@ -551,12 +559,16 @@ function DriverPicker({ drivers, me, onChoose }: { drivers: DriverProfile[]; me:
 
 function TripSummary({ order }: { order: Order }) {
   const tags = noteTags(order.note);
+  const foreign = foreignPassengerLabel(order.note);
   return (
     <div>
       <div className="flex items-center justify-between gap-2">
         <p className="text-xs text-zinc-500">#{String(order.id).slice(0, 8)}</p>
         <StatusBadge status={order.status} />
       </div>
+      {foreign ? (
+        <p className="mt-2 inline-flex rounded-full bg-sky-100 px-2.5 py-1 text-xs font-bold text-sky-900">{foreign}</p>
+      ) : null}
       <p className="mt-2 flex items-start gap-2 text-xl font-bold">
         <MapPin className="mt-1 size-5 shrink-0 text-emerald-600" />
         {order.pickup}
@@ -577,6 +589,7 @@ function TripSummary({ order }: { order: Order }) {
       <p className="mt-2 text-sm font-semibold text-zinc-700">
         {PAYMENT_LABELS[order.paymentType]} · 預估 {formatCurrency(order.estimatedFare)}
       </p>
+      {visibleDriverNote(order.note) ? <p className="mt-2 text-sm text-zinc-500">{visibleDriverNote(order.note)}</p> : null}
     </div>
   );
 }
@@ -586,7 +599,6 @@ function ActiveTripCard({ order }: { order: Order }) {
     <section className="rounded-3xl bg-white p-4 shadow-sm">
       {order.isQueued ? <p className="mb-2 text-sm font-semibold text-amber-700">下一趟</p> : null}
       <TripSummary order={order} />
-      {order.note ? <p className="mt-2 text-sm text-zinc-500">{order.note}</p> : null}
     </section>
   );
 }

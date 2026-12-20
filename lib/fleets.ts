@@ -263,10 +263,11 @@ export function mapsUrl(place: string) {
   return mapsNavUrl(place);
 }
 
-/** Prefer landmark coordinates so Google Maps opens the exact pin, and fall back to the address. */
-export function mapsNavUrl(place: string, landmarks: Landmark[] = []) {
-  const point = placePoint(place, landmarks);
-  const destination = point ? `${point.lat},${point.lng}` : place;
+/** Prefer stored coordinates, then landmark pins, and fall back to the address. */
+export function mapsNavUrl(place: string, landmarks: Landmark[] = [], point?: { lat: number; lng: number } | null) {
+  const landmark = placePoint(place, landmarks);
+  const dest = point ?? landmark;
+  const destination = dest ? `${dest.lat},${dest.lng}` : place;
   return `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(destination)}&travelmode=driving`;
 }
 

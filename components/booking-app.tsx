@@ -21,9 +21,21 @@ import { PlacePicker } from "@/components/place-picker";
 import { RoleSwitch } from "@/components/role-switch";
 import { ErrorBox, Loading, StatusBadge } from "@/components/ui";
 import { pointDistanceKm, quoteTrip, type FareQuote } from "@/src/lib/fare";
-import { DEFAULT_FLEET_CODE, lineHref, matchDriver, placePoint, type Fleet } from "@/lib/fleets";
+import { DEFAULT_FLEET_CODE, lineHref, matchDriver, placePoint, type Fleet, type Landmark } from "@/lib/fleets";
 import { formatCurrency, formatTime } from "@/lib/format";
 import { hasPoint, reversePlace, searchPlaces, type GeoPlace } from "@/lib/geo";
+import {
+  carTypeLabel,
+  displayPlaceName,
+  encodeTripCoords,
+  findLandmarkByAnyName,
+  LANG_SWITCH,
+  needLabel,
+  passengerLangTag,
+  paymentZh,
+  usePassengerLang,
+  type PassengerLang,
+} from "@/lib/passenger-i18n";
 import { createOrder, fleetCanUseData, updateOrder, type Order, type OrderStatus, type OrdersSchema } from "@/lib/orders";
 import { useFleet } from "@/lib/use-fleet";
 import { useLineUser } from "@/lib/use-line";
@@ -33,7 +45,6 @@ import { useSchema, useTrackedOrder } from "@/lib/use-orders";
 const DEFAULT_KM = 3;
 const lastOrderKey = (fleet: Fleet) => `taxi:last-order:${fleet.code}`;
 const pickupPointKey = (id: string | number) => `taxi:pickup-point:${id}`;
-const CANCEL_REASONS = ["行程變更", "等太久", "輸入錯誤"] as const;
 const emptyPlace: GeoPlace = { address: "", lat: null, lng: null };
 const SERVICE_TAGS = ["行李", "寵物友善", "無障礙", "嬰兒推車", "安靜不聊天", "需要收據"] as const;
 const CAR_TYPES = ["一般轎車", "休旅車", "無障礙"] as const;
@@ -54,11 +65,48 @@ function formatScheduleLabel(value: string) {
   const pad = (item: number) => String(item).padStart(2, "0");
   return `${date.getMonth() + 1}/${date.getDate()} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
-const PAYMENTS: { id: PaymentType; label: string }[] = [
-  { id: "cash", label: "現金" },
-  { id: "senior_card", label: "敬老愛心" },
-  { id: "card", label: "刷卡支付" },
+const PAYMENTS: { id: PaymentType; key: string }[] = [
+  { id: "cash", key: "cash" },
+  { id: "senior_card", key: "senior" },
+  { id: "card", key: "card" },
 ];
+const CANCEL_REASON_KEYS = [
+  { zh: "行程變更", key: "reasonChange" },
+  { zh: "等太久", key: "reasonWait" },
+  { zh: "輸入錯誤", key: "reasonWrong" },
+] as const;
+
+type TFn = (key: string, vars?: Record<string, string | number>) => string;
+
+function statusLabel(status: OrderStatus, t: TFn) {
+  if (status === "pending") return t("pendingBadge");
+  if (status === "accepted") return t("acceptedBadge");
+  if (status === "picked_up") return t("pickedBadge");
+  if (status === "completed") return t("doneBadge");
+  return t("cancelledBadge");
+}
+
+async function toDriverAddress(place: GeoPlace, fleet: Fleet) {
+  const mark = findLandmarkByAnyName(place.address, fleet.landmarks);
+  if (mark) return mark.name;
+  if (hasPoint(place)) {
+    const near = fleet.landmarks.find((item) => pointDistanceKm(place, item) <= 0.08);
+    if (near) return near.name;
+    try {
+      const hit = await reversePlace(place.lat, place.lng, "zh-TW");
+      return hit.address;
+    } catch {
+      return place.address.trim();
+    }
+  }
+  try {
+    const hits = await searchPlaces(place.address, "zh-TW");
+    if (hits[0]) return hits[0].address;
+  } catch {
+    // keep the typed address if Chinese lookup fails
+  }
+  return place.address.trim();
+}
 
 function mergeOrderNote(parts: string[], note: string) {
   return [...parts, note.trim()].filter(Boolean).join("｜");
@@ -70,25 +118,44 @@ function QtyStepper({
   min,
   max,
   onChange,
+  t,
 }: {
   label: string;
   value: number;
   min: number;
   max: number;
   onChange: (value: number) => void;
+  t: TFn;
 }) {
   return (
     <div className="flex items-center justify-between gap-2">
       <span className="whitespace-nowrap text-sm font-medium text-zinc-700">{label}</span>
       <div className="flex items-center gap-1">
-        <button type="button" onClick={() => onChange(Math.max(min, value - 1))} className="grid size-8 place-items-center rounded-full bg-zinc-100" aria-label={`減少${label}`}>
+        <button type="button" onClick={() => onChange(Math.max(min, value - 1))} className="grid size-8 place-items-center rounded-full bg-zinc-100" aria-label={t("decrease", { label })}>
           <Minus className="size-4" />
         </button>
         <span className="w-8 text-center text-sm font-bold">{value}</span>
-        <button type="button" onClick={() => onChange(Math.min(max, value + 1))} className="grid size-8 place-items-center rounded-full bg-zinc-100" aria-label={`增加${label}`}>
+        <button type="button" onClick={() => onChange(Math.min(max, value + 1))} className="grid size-8 place-items-center rounded-full bg-zinc-100" aria-label={t("increase", { label })}>
           <Plus className="size-4" />
         </button>
       </div>
+    </div>
+  );
+}
+
+function LanguageSwitcher({ lang, onChange }: { lang: PassengerLang; onChange: (lang: PassengerLang) => void }) {
+  return (
+    <div className="grid grid-cols-4 gap-1 rounded-2xl bg-white/10 p-1">
+      {LANG_SWITCH.map((item) => (
+        <button
+          key={item.id}
+          type="button"
+          onClick={() => onChange(item.id)}
+          className={`h-10 whitespace-nowrap rounded-xl text-xs font-semibold ${lang === item.id ? "bg-amber-400 text-zinc-950" : "text-white"}`}
+        >
+          {item.label}
+        </button>
+      ))}
     </div>
   );
 }
@@ -105,7 +172,7 @@ function useStoredOrderId(fleet: Fleet) {
 function resolvePlace(text: string, fleet: Fleet, addresses: SavedAddress[]): GeoPlace {
   const address = text.trim();
   if (!address) return emptyPlace;
-  const mark = fleet.landmarks.find((item) => item.name === address);
+  const mark = findLandmarkByAnyName(address, fleet.landmarks);
   if (mark) return { address: mark.name, lat: mark.lat, lng: mark.lng };
   const saved = addresses.find((item) => item.address === address || item.label === address);
   if (saved) return { address: saved.address, lat: saved.lat ?? null, lng: saved.lng ?? null };
@@ -120,6 +187,7 @@ export function BookingApp({ defaultFleetCode = DEFAULT_FLEET_CODE }: { defaultF
 function BookingView({ fleet, unknownCode, fromLine }: { fleet: Fleet; unknownCode: string | null; fromLine: boolean }) {
   const { schema, error: schemaError } = useSchema();
   const line = useLineUser();
+  const { lang, setLang, t } = usePassengerLang();
   const viaLine = fromLine || line.inClient || Boolean(line.profile);
 
   const [pickup, setPickup] = useState<GeoPlace>(emptyPlace);
@@ -185,7 +253,7 @@ function BookingView({ fleet, unknownCode, fromLine }: { fleet: Fleet; unknownCo
 
   function locatePickup() {
     if (!navigator.geolocation) {
-      setLocateHint("這支手機無法定位。仍可手動輸入、搜尋，或點選花蓮快捷地標。");
+      setLocateHint(t("locateUnsupported"));
       return;
     }
     setLocating(true);
@@ -194,14 +262,14 @@ function BookingView({ fleet, unknownCode, fromLine }: { fleet: Fleet; unknownCo
       (position) => {
         const lat = position.coords.latitude;
         const lng = position.coords.longitude;
-        void reversePlace(lat, lng)
+        void reversePlace(lat, lng, lang)
           .then((hit) => {
             applyPlace("pickup", hit);
             setPicker("pickup");
           })
           .catch(() => {
-            applyPlace("pickup", { address: pickup.address.trim() || `目前位置 ${lat.toFixed(5)}, ${lng.toFixed(5)}`, lat, lng });
-            setLocateHint("已取得座標，但地址反查失敗。仍可手動輸入、搜尋，或點選花蓮快捷地標。");
+            applyPlace("pickup", { address: pickup.address.trim() || t("currentLocation", { lat: lat.toFixed(5), lng: lng.toFixed(5) }), lat, lng });
+            setLocateHint(t("locateReverseFail"));
             setPicker("pickup");
           })
           .finally(() => setLocating(false));
@@ -209,11 +277,11 @@ function BookingView({ fleet, unknownCode, fromLine }: { fleet: Fleet; unknownCo
       (error) => {
         setLocating(false);
         if (error.code === error.PERMISSION_DENIED) {
-          setLocateHint("定位被拒絕。仍可手動輸入、搜尋，或點選花蓮快捷地標。");
+          setLocateHint(t("locateDenied"));
         } else if (error.code === error.TIMEOUT) {
-          setLocateHint("定位逾時。仍可手動輸入、搜尋，或點選花蓮快捷地標。");
+          setLocateHint(t("locateTimeout"));
         } else {
-          setLocateHint("目前無法取得定位。仍可手動輸入、搜尋，或點選花蓮快捷地標。");
+          setLocateHint(t("locateFail"));
         }
       },
       { enableHighAccuracy: true, timeout: 8000 },
@@ -224,28 +292,34 @@ function BookingView({ fleet, unknownCode, fromLine }: { fleet: Fleet; unknownCo
     event.preventDefault();
     setFormError(null);
 
-    if (!pickup.address.trim() || !dropoff.address.trim()) return setFormError("請先選好上車點與下車點。");
-    if (pickup.address.trim() === dropoff.address.trim()) return setFormError("上車與下車地點不能相同。");
+    if (!pickup.address.trim() || !dropoff.address.trim()) return setFormError(t("errPlaces"));
+    if (pickup.address.trim() === dropoff.address.trim()) return setFormError(t("errSame"));
     if (rideWhen === "later") {
       const when = new Date(scheduleAt);
-      if (Number.isNaN(when.getTime()) || when.getTime() < Date.now() - 60 * 1000) return setFormError("請選擇現在之後的預約時間。");
+      if (Number.isNaN(when.getTime()) || when.getTime() < Date.now() - 60 * 1000) return setFormError(t("errSchedule"));
     }
-    if (!schema) return setFormError(schemaError ?? "正在連線資料庫，請稍候再送出。");
+    if (!schema) return setFormError(schemaError ?? t("errSchema"));
 
     setSubmitting(true);
     try {
+      const pickupZh = await toDriverAddress(pickup, fleet);
+      const dropoffZh = await toDriverAddress(dropoff, fleet);
+      const langTag = passengerLangTag(lang);
       const order = await createOrder(fleet, schema, {
-        pickup: pickup.address.trim(),
-        dropoff: dropoff.address.trim(),
+        pickup: pickupZh,
+        dropoff: dropoffZh,
         estimatedFare: quotedFare,
         distanceKm,
         note: mergeOrderNote(
           [
+            ...(langTag ? [langTag] : []),
             ...(rideWhen === "later" ? [`預約用車 ${formatScheduleLabel(scheduleAt)}`] : []),
             ...(priority ? ["【優先叫車】"] : []),
             `${carType} ${carCount}台`,
+            `支付:${paymentZh(paymentType)}`,
             ...(needs.includes("行李") ? [`行李: 大${largeBags} 小${smallBags}`] : []),
             ...needs.filter((tag) => tag !== "行李"),
+            encodeTripCoords(hasPoint(pickup) ? pickup : null, hasPoint(dropoff) ? dropoff : null),
           ],
           note,
         ),
@@ -325,29 +399,30 @@ function BookingView({ fleet, unknownCode, fromLine }: { fleet: Fleet; unknownCo
             {tab === "book" && !current ? null : <p className="text-sm text-zinc-300">{fleet.tagline}</p>}
           </div>
         </div>
-        <div className={`mx-auto max-w-md ${tab === "book" && !current ? "mt-2" : "mt-3"}`}>
+        <div className={`mx-auto max-w-md space-y-2 ${tab === "book" && !current ? "mt-2" : "mt-3"}`}>
+          <LanguageSwitcher lang={lang} onChange={setLang} />
           <RoleSwitch />
         </div>
       </header>
 
       <main className={`mx-auto max-w-md space-y-3 px-4 ${tab === "book" && !current ? "mt-2" : "-mt-5"}`}>
         {unknownCode ? (
-          <ErrorBox message={`找不到車行代碼「${unknownCode}」，已改為 ${fleet.name}。`} />
+          <ErrorBox message={t("fleetMissing", { code: unknownCode, name: fleet.name })} />
         ) : null}
         {line.profile ? (
           <div className="flex items-center gap-2 rounded-2xl bg-[#06c755] px-4 py-3 text-sm font-medium text-white shadow">
             <MessageCircle className="size-5" />
-            LINE 已登入：{line.profile.displayName}，不用填電話
+            {t("lineLoggedIn", { name: line.profile.displayName })}
           </div>
         ) : viaLine ? (
           <div className="flex items-center gap-2 rounded-2xl bg-[#06c755] px-4 py-3 text-sm font-medium text-white shadow">
             <MessageCircle className="size-5" />
-            從 LINE 快速叫車，不用填電話
+            {t("lineQuick")}
           </div>
         ) : null}
-        {line.error ? <ErrorBox message={`${line.error}。仍可直接叫車。`} /> : null}
+        {line.error ? <ErrorBox message={line.error} /> : null}
         {schemaError ? <ErrorBox message={schemaError} /> : null}
-        {bookingClosed ? <ErrorBox message={`${fleet.name}尚未開通線上叫車，請改用電話叫車。`} /> : null}
+        {bookingClosed ? <ErrorBox message={t("bookingClosed", { name: fleet.name })} /> : null}
 
         {tab === "history" ? (
           <PassengerHistory
@@ -379,21 +454,21 @@ function BookingView({ fleet, unknownCode, fromLine }: { fleet: Fleet; unknownCo
         ) : tripEnded ? (
           <section className="space-y-3 rounded-3xl bg-white p-5 shadow-sm">
             <p className="rounded-2xl bg-emerald-500 px-4 py-4 text-center text-base font-bold text-white">
-              您已上車，祝您旅途愉快！（訂單已存入叫車紀錄）
+              {t("boarded")}
             </p>
             <button type="button" onClick={startNewBooking} className="h-12 w-full rounded-2xl bg-zinc-900 font-semibold text-white">
-              立即返回叫車
+              {t("backToBook")}
             </button>
           </section>
         ) : current ? (
-          <TrackingCard order={current} fleet={fleet} schema={schema} addresses={addresses} onNew={startNewBooking} />
+          <TrackingCard order={current} fleet={fleet} schema={schema} addresses={addresses} onNew={startNewBooking} lang={lang} t={t} />
         ) : !line.ready ? (
           <div className="rounded-3xl bg-white shadow-sm">
-            <Loading label="正在連接 LINE…" />
+            <Loading label={t("connectingLine")} />
           </div>
         ) : trackingLoading ? (
           <div className="rounded-3xl bg-white shadow-sm">
-            <Loading label="正在讀取你的訂單…" />
+            <Loading label={t("loadingOrder")} />
           </div>
         ) : (
           <form
@@ -401,7 +476,7 @@ function BookingView({ fleet, unknownCode, fromLine }: { fleet: Fleet; unknownCo
               if (step === 1) {
                 event.preventDefault();
                 if (!bothChosen) {
-                  setFormError("請先選好上車點與下車點。");
+                  setFormError(t("errPlaces"));
                   return;
                 }
                 setFormError(null);
@@ -417,8 +492,8 @@ function BookingView({ fleet, unknownCode, fromLine }: { fleet: Fleet; unknownCo
                 <div className="grid grid-cols-2 gap-2 rounded-2xl bg-white p-1 shadow-sm">
                   {(
                     [
-                      ["now", "立即用車"],
-                      ["later", "預約用車"],
+                      ["now", t("rideNow")],
+                      ["later", t("rideLater")],
                     ] as const
                   ).map(([key, label]) => (
                     <button
@@ -435,16 +510,18 @@ function BookingView({ fleet, unknownCode, fromLine }: { fleet: Fleet; unknownCo
                   ))}
                 </div>
                 {rideWhen === "later" ? (
-                  <input type="datetime-local" className="input h-10" value={scheduleAt} onChange={(e) => setScheduleAt(e.target.value)} aria-label="預約上車時間" />
+                  <input type="datetime-local" className="input h-10" value={scheduleAt} onChange={(e) => setScheduleAt(e.target.value)} aria-label={t("scheduleTime")} />
                 ) : null}
                 <section className="space-y-2 rounded-2xl bg-white p-2.5 shadow-sm">
                   <PlaceField
                     compact
-                    label="上車地點"
+                    label={t("pickup")}
                     tone="pickup"
                     place={pickup}
                     addresses={addresses}
-                    landmarks={fleet.landmarks.map((mark) => mark.name)}
+                    landmarks={fleet.landmarks}
+                    lang={lang}
+                    t={t}
                     onChange={(address) => {
                       setPickup(resolvePlace(address, fleet, addresses));
                       setManualKm(null);
@@ -458,11 +535,13 @@ function BookingView({ fleet, unknownCode, fromLine }: { fleet: Fleet; unknownCo
                   />
                   <PlaceField
                     compact
-                    label="下車地點"
+                    label={t("dropoff")}
                     tone="dropoff"
                     place={dropoff}
                     addresses={addresses}
-                    landmarks={fleet.landmarks.map((mark) => mark.name)}
+                    landmarks={fleet.landmarks}
+                    lang={lang}
+                    t={t}
                     onChange={(address) => {
                       setDropoff(resolvePlace(address, fleet, addresses));
                       setManualKm(null);
@@ -477,41 +556,41 @@ function BookingView({ fleet, unknownCode, fromLine }: { fleet: Fleet; unknownCo
                   <section className="rounded-2xl bg-zinc-900 px-3 py-2 text-white shadow-sm">
                     <div className="flex items-center justify-between gap-2">
                       <div>
-                        <p className="text-xs text-amber-200">約 {distanceKm.toFixed(1)} 公里 · {estimate.rateLabel}</p>
-                        <p className="text-lg font-bold text-amber-300">預估 {formatCurrency(estimate.fare)}</p>
+                        <p className="text-xs text-amber-200">{t("kmUnit", { km: distanceKm.toFixed(1), rate: estimate.rate === "night" ? t("meterNight") : t("meterDay") })}</p>
+                        <p className="text-lg font-bold text-amber-300">{t("estimate", { fare: formatCurrency(estimate.fare) })}</p>
                       </div>
                       <div className="flex items-center gap-1">
-                        <button type="button" onClick={() => adjustKm(-0.5)} className="grid size-9 place-items-center rounded-full bg-white/10" aria-label="減少里程">
+                        <button type="button" onClick={() => adjustKm(-0.5)} className="grid size-9 place-items-center rounded-full bg-white/10" aria-label={t("decreaseKm")}>
                           <Minus className="size-4" />
                         </button>
                         <span className="w-12 text-center text-sm">{distanceKm.toFixed(1)}</span>
-                        <button type="button" onClick={() => adjustKm(0.5)} className="grid size-9 place-items-center rounded-full bg-white/10" aria-label="增加里程">
+                        <button type="button" onClick={() => adjustKm(0.5)} className="grid size-9 place-items-center rounded-full bg-white/10" aria-label={t("increaseKm")}>
                           <Plus className="size-4" />
                         </button>
                       </div>
                     </div>
-                    <p className="whitespace-nowrap text-[11px] text-zinc-400">預估僅供參考，實際以跳表為準。</p>
+                    <p className="whitespace-nowrap text-[11px] text-zinc-400">{t("fareNote")}</p>
                   </section>
                 ) : (
-                  <p className="whitespace-nowrap rounded-2xl bg-white px-3 py-2 text-sm text-zinc-500 shadow-sm">選好上下車點後會自動試算車資</p>
+                  <p className="whitespace-nowrap rounded-2xl bg-white px-3 py-2 text-sm text-zinc-500 shadow-sm">{t("fareHint")}</p>
                 )}
               </>
             ) : (
               <>
                 <button type="button" onClick={() => setStep(1)} className="h-11 w-full whitespace-nowrap rounded-2xl bg-white text-sm font-semibold text-zinc-800 shadow-sm">
-                  返回修改地址
+                  {t("backAddress")}
                 </button>
                 <div className="rounded-2xl bg-zinc-900 px-3 py-3 text-white shadow-sm">
                   <p className="truncate text-sm font-semibold">
-                    {pickup.address} → {dropoff.address}
+                    {displayPlaceName(pickup.address, lang, fleet.landmarks)} → {displayPlaceName(dropoff.address, lang, fleet.landmarks)}
                   </p>
                   <p className="mt-1 text-xs text-amber-200">
-                    {rideWhen === "later" ? `預約 ${formatScheduleLabel(scheduleAt)} · ` : "立即用車 · "}
-                    約 {distanceKm.toFixed(1)} 公里 · 預估 {formatCurrency(quotedFare)}
+                    {rideWhen === "later" ? `${t("reserved", { time: formatScheduleLabel(scheduleAt) })} · ` : `${t("nowRide")} · `}
+                    {t("aboutKm", { km: distanceKm.toFixed(1) })} · {t("estimate", { fare: formatCurrency(quotedFare) })}
                   </p>
                 </div>
                 <section className="rounded-2xl bg-white p-3 shadow-sm">
-                  <p className="mb-2 text-sm font-medium text-zinc-600">車型</p>
+                  <p className="mb-2 text-sm font-medium text-zinc-600">{t("carType")}</p>
                   <div className="flex gap-1.5 overflow-x-auto">
                     {CAR_TYPES.map((item) => (
                       <button
@@ -520,16 +599,16 @@ function BookingView({ fleet, unknownCode, fromLine }: { fleet: Fleet; unknownCo
                         onClick={() => setCarType(item)}
                         className={`h-10 shrink-0 whitespace-nowrap rounded-full px-3 text-sm font-semibold ${carType === item ? "bg-zinc-900 text-white" : "bg-zinc-100 text-zinc-700"}`}
                       >
-                        {item}
+                        {carTypeLabel(item, lang)}
                       </button>
                     ))}
                   </div>
                   <div className="mt-2">
-                    <QtyStepper label="車輛數" value={carCount} min={1} max={5} onChange={setCarCount} />
+                    <QtyStepper label={t("carCount")} value={carCount} min={1} max={5} onChange={setCarCount} t={t} />
                   </div>
                 </section>
                 <section className="rounded-2xl bg-white p-3 shadow-sm">
-                  <p className="mb-2 text-sm font-medium text-zinc-600">服務需求（可複選）</p>
+                  <p className="mb-2 text-sm font-medium text-zinc-600">{t("needs")}</p>
                   <div className="flex flex-wrap gap-1.5">
                     {SERVICE_TAGS.map((tag) => {
                       const on = needs.includes(tag);
@@ -545,20 +624,20 @@ function BookingView({ fleet, unknownCode, fromLine }: { fleet: Fleet; unknownCo
                           }}
                           className={`h-9 whitespace-nowrap rounded-full px-3 text-sm font-semibold ${on ? "bg-zinc-900 text-white" : "bg-zinc-100 text-zinc-700"}`}
                         >
-                          {tag}
+                          {needLabel(tag, lang)}
                         </button>
                       );
                     })}
                   </div>
                   {needs.includes("行李") ? (
                     <div className="mt-2 space-y-1.5 rounded-xl bg-zinc-50 p-2">
-                      <QtyStepper label="大件行李" value={largeBags} min={0} max={9} onChange={setLargeBags} />
-                      <QtyStepper label="小件行李" value={smallBags} min={0} max={9} onChange={setSmallBags} />
+                      <QtyStepper label={t("luggageLarge")} value={largeBags} min={0} max={9} onChange={setLargeBags} t={t} />
+                      <QtyStepper label={t("luggageSmall")} value={smallBags} min={0} max={9} onChange={setSmallBags} t={t} />
                     </div>
                   ) : null}
                 </section>
                 <section className="rounded-2xl bg-white p-3 shadow-sm">
-                  <p className="mb-2 text-sm font-medium text-zinc-600">支付方式</p>
+                  <p className="mb-2 text-sm font-medium text-zinc-600">{t("payment")}</p>
                   <div className="grid grid-cols-3 gap-1.5">
                     {PAYMENTS.map((item) => (
                       <button
@@ -567,7 +646,7 @@ function BookingView({ fleet, unknownCode, fromLine }: { fleet: Fleet; unknownCo
                         onClick={() => setPaymentType(item.id)}
                         className={`h-11 whitespace-nowrap rounded-xl px-1 text-[11px] font-semibold ${paymentType === item.id ? "bg-amber-400 text-zinc-950" : "bg-zinc-100 text-zinc-700"}`}
                       >
-                        {item.label}
+                        {t(item.key)}
                       </button>
                     ))}
                   </div>
@@ -577,10 +656,10 @@ function BookingView({ fleet, unknownCode, fromLine }: { fleet: Fleet; unknownCo
                   onClick={() => setPriority((current) => !current)}
                   className={`flex h-12 w-full items-center justify-between rounded-2xl px-4 text-sm font-bold ${priority ? "bg-amber-400 text-zinc-950" : "bg-white text-zinc-800 shadow-sm"}`}
                 >
-                  <span className="whitespace-nowrap">優先叫車（+NT$ 50）</span>
-                  <span className="whitespace-nowrap">{priority ? "已加價" : "未勾選"}</span>
+                  <span className="whitespace-nowrap">{t("priority")}</span>
+                  <span className="whitespace-nowrap">{priority ? t("priorityOn") : t("priorityOff")}</span>
                 </button>
-                <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="備註（選填）" className="input" />
+                <input value={note} onChange={(e) => setNote(e.target.value)} placeholder={t("notePlaceholder")} className="input" />
               </>
             )}
 
@@ -593,7 +672,7 @@ function BookingView({ fleet, unknownCode, fromLine }: { fleet: Fleet; unknownCo
                 className="mx-auto flex h-14 w-full max-w-md items-center justify-center gap-2 whitespace-nowrap rounded-2xl bg-amber-400 px-2 text-sm font-bold text-zinc-950 shadow-lg shadow-amber-500/30 active:scale-[0.99] disabled:opacity-60"
               >
                 {submitting ? <LoaderCircle className="size-5 animate-spin" /> : <Navigation className="size-5" />}
-                {step === 1 ? (bothChosen ? "下一步：選擇服務與付款" : "請先選好上車點與下車點") : submitting ? "送出中…" : `確認叫車 · ${formatCurrency(quotedFare)}`}
+                {step === 1 ? (bothChosen ? t("nextStep") : t("needPlaces")) : submitting ? t("submitting") : t("confirmRide", { fare: formatCurrency(quotedFare) })}
               </button>
             </div>
           </form>
@@ -603,10 +682,10 @@ function BookingView({ fleet, unknownCode, fromLine }: { fleet: Fleet; unknownCo
         <div className="mx-auto grid max-w-md grid-cols-4 gap-1">
           {(
             [
-              ["book", "叫車", "我要叫車"],
-              ["addresses", "地址", "常用地址"],
-              ["history", "紀錄", "叫車紀錄"],
-              ["settings", "設定", "設定"],
+              ["book", t("tabBook"), t("tabBook")],
+              ["addresses", t("tabAddress"), t("tabAddress")],
+              ["history", t("tabHistory"), t("tabHistory")],
+              ["settings", t("tabSettings"), t("tabSettings")],
             ] as const
           ).map(([key, label, name]) => (
             <button
@@ -623,9 +702,11 @@ function BookingView({ fleet, unknownCode, fromLine }: { fleet: Fleet; unknownCo
       </nav>
       {picker ? (
         <PlacePicker
-          title={picker === "pickup" ? "選擇上車點" : "選擇下車點"}
+          title={picker === "pickup" ? t("pickPickup") : t("pickDropoff")}
           landmarks={fleet.landmarks}
           initial={picker === "pickup" ? pickup : dropoff}
+          lang={lang}
+          t={t}
           onClose={() => setPicker(null)}
           onConfirm={(place) => {
             applyPlace(picker, place);
@@ -655,6 +736,8 @@ function PlaceField({
   place,
   addresses,
   landmarks,
+  lang,
+  t,
   onChange,
   onPickSaved,
   onPickLandmark,
@@ -668,7 +751,9 @@ function PlaceField({
   tone: "pickup" | "dropoff";
   place: GeoPlace;
   addresses: SavedAddress[];
-  landmarks: string[];
+  landmarks: Landmark[];
+  lang: PassengerLang;
+  t: TFn;
   onChange: (value: string) => void;
   onPickSaved: (item: SavedAddress) => void;
   onPickLandmark: (value: string) => void;
@@ -683,7 +768,7 @@ function PlaceField({
     <div>
       <Field compact={compact} icon={<MapPin className={`size-5 ${dot}`} />} label={label}>
         <div className="flex gap-2">
-          <input value={place.address} onChange={(e) => onChange(e.target.value)} placeholder="輸入地址，或用地圖／地標選擇" className={`input ${compact ? "h-10" : ""}`} />
+          <input value={displayPlaceName(place.address, lang, landmarks)} onChange={(e) => onChange(e.target.value)} placeholder={t("addressPlaceholder")} className={`input ${compact ? "h-10" : ""}`} />
           {onLocate ? (
             <button
               type="button"
@@ -692,22 +777,20 @@ function PlaceField({
               className={`flex shrink-0 items-center gap-1 rounded-xl bg-emerald-600 px-3 text-sm font-semibold text-white disabled:opacity-60 ${compact ? "h-10" : "h-12"}`}
             >
               {locating ? <LoaderCircle className="size-4 animate-spin" /> : <Crosshair className="size-4" />}
-              定位
+              {t("locate")}
             </button>
           ) : null}
         </div>
       </Field>
       {locateHint ? <p className="mt-1 rounded-xl bg-amber-50 px-2 py-1 text-xs text-amber-950">{locateHint}</p> : null}
       <button type="button" onClick={onOpenMap} className={`mt-1 w-full whitespace-nowrap rounded-xl bg-sky-50 text-sm font-semibold text-sky-900 ${compact ? "h-8" : "h-11"}`}>
-        地圖搜尋或點選{label}
+        {t("mapPick")} {label}
       </button>
       {!compact && place.address && !hasPoint(place) ? (
-        <p className="mt-2 text-xs text-amber-800">這個地址還沒有座標。可改用地圖選點，或稍後用公里數微調。</p>
+        <p className="mt-2 text-xs text-amber-800">{t("noCoord")}</p>
       ) : null}
       {!compact && place.lat != null && place.lng != null ? (
-        <p className="mt-2 text-xs text-zinc-400">
-          座標 {place.lat.toFixed(5)}, {place.lng.toFixed(5)}
-        </p>
+        <p className="mt-2 text-xs text-zinc-400">{t("coords", { lat: place.lat.toFixed(5), lng: place.lng.toFixed(5) })}</p>
       ) : null}
       <div className={`mt-1 flex gap-1.5 ${compact ? "overflow-x-auto pb-0.5" : "flex-wrap"}`}>
         {addresses.map((item) => (
@@ -717,14 +800,14 @@ function PlaceField({
         ))}
         {landmarks.map((mark) => (
           <button
-            key={mark}
+            key={mark.name}
             type="button"
-            onClick={() => onPickLandmark(mark)}
+            onClick={() => onPickLandmark(mark.name)}
             className={`shrink-0 rounded-full ring-1 transition ${compact ? "px-2.5 py-1 text-xs" : "px-3 py-1.5 text-sm"} ${
-              place.address === mark ? "bg-zinc-900 text-white ring-zinc-900" : "bg-zinc-50 text-zinc-700 ring-zinc-200 active:bg-zinc-100"
+              place.address === mark.name ? "bg-zinc-900 text-white ring-zinc-900" : "bg-zinc-50 text-zinc-700 ring-zinc-200 active:bg-zinc-100"
             }`}
           >
-            {mark}
+            {displayPlaceName(mark.name, lang, landmarks)}
           </button>
         ))}
       </div>
@@ -732,12 +815,12 @@ function PlaceField({
   );
 }
 
-function orderStatusHint(status: OrderStatus) {
-  if (status === "pending") return "正在搜尋附近司機…";
-  if (status === "accepted") return "司機已接單。請用下方電話或 LINE 聯絡司機。";
-  if (status === "picked_up") return "已上車，行程進行中。";
-  if (status === "completed") return "行程已完成。";
-  return "這張訂單已取消，如仍需用車請重新叫車。";
+function orderStatusHint(status: OrderStatus, t: TFn) {
+  if (status === "pending") return t("searching");
+  if (status === "accepted") return t("acceptedHint");
+  if (status === "picked_up") return t("stepPicked");
+  if (status === "completed") return t("stepDone");
+  return t("cancelledHint");
 }
 
 function readCachedPickup(id: string | number) {
@@ -756,45 +839,42 @@ function etaMinutesFromKm(km: number) {
   return Math.max(1, Math.round((km / 25) * 60));
 }
 
-const STEPS: { status: OrderStatus; label: string }[] = [
-  { status: "pending", label: "搜尋司機中" },
-  { status: "accepted", label: "司機已接單，前往中" },
-  { status: "picked_up", label: "已上車，行程中" },
-  { status: "completed", label: "行程完成" },
+const STEPS: { status: OrderStatus; key: string }[] = [
+  { status: "pending", key: "stepSearch" },
+  { status: "accepted", key: "stepAccepted" },
+  { status: "picked_up", key: "stepPicked" },
+  { status: "completed", key: "stepDone" },
 ];
 
-function CompactMeterFare({ quote, amount }: { quote: FareQuote | null; amount: number | null }) {
-  const included = quote ? (quote.includedMeters >= 1000 ? "1km 內" : `${(quote.includedMeters / 1000).toFixed(1)}km 內`) : "";
+function CompactMeterFare({ quote, amount, t }: { quote: FareQuote | null; amount: number | null; t: TFn }) {
+  const included = quote ? (quote.includedMeters >= 1000 ? "1km" : `${(quote.includedMeters / 1000).toFixed(1)}km`) : "";
   return (
     <div>
-      <p className="whitespace-nowrap text-sm font-semibold text-zinc-800">{quote?.rateLabel ?? "跳表費率"}</p>
-      <p className="mt-1 whitespace-nowrap text-lg font-bold text-zinc-950">預估跳表車資 {formatCurrency(amount)}</p>
+      <p className="whitespace-nowrap text-sm font-semibold text-zinc-800">{quote?.rate === "night" ? t("meterNight") : t("meterDay")}</p>
+      <p className="mt-1 whitespace-nowrap text-lg font-bold text-zinc-950">{t("meterFare", { fare: formatCurrency(amount) })}</p>
       {quote ? (
         <div className="mt-1 space-y-0.5 text-sm text-zinc-600">
-          <p className="whitespace-nowrap">起程 {quote.baseFare} 元｜{included}</p>
+          <p className="whitespace-nowrap">{t("baseFare", { fare: quote.baseFare, included })}</p>
           <p className="whitespace-nowrap">
-            {quote.distanceJumps === 0 ? "續程 0 元" : `續程 ${quote.distanceJumps} 跳 × 5 元 = ${quote.distanceJumps * 5} 元`}
+            {quote.distanceJumps === 0 ? t("extraZero") : t("extraFare", { jumps: quote.distanceJumps, fare: quote.distanceJumps * 5 })}
           </p>
-          {quote.waitingJumps > 0 ? (
-            <p className="whitespace-nowrap">延滯 {quote.waitingJumps} 跳 × 5 元 = {quote.waitingJumps * 5} 元</p>
-          ) : null}
-          {quote.holidaySurcharge > 0 ? <p className="whitespace-nowrap">春節 +{quote.holidaySurcharge} 元</p> : null}
+          {quote.holidaySurcharge > 0 ? <p className="whitespace-nowrap">+{quote.holidaySurcharge}</p> : null}
         </div>
       ) : null}
-      <p className="mt-1 whitespace-nowrap text-xs text-zinc-500">預估值僅供參考，實際以跳表為準。</p>
+      <p className="mt-1 whitespace-nowrap text-xs text-zinc-500">{t("fareNote")}</p>
     </div>
   );
 }
 
-function tripShareText(order: Order, driverName: string, plate: string) {
+function tripShareText(order: Order, driverName: string, plate: string, lang: PassengerLang, fleet: Fleet, t: TFn) {
   return [
-    "仟合計程車行程",
-    `上車：${order.pickup}`,
-    order.dropoff ? `下車：${order.dropoff}` : "",
-    driverName ? `司機：${driverName}` : "司機：尚未派車",
-    plate ? `車牌：${plate}` : "",
-    order.etaMinutes ? `預計抵達：${order.etaMinutes} 分鐘` : "",
-    order.note ? `備註：${order.note}` : "",
+    fleet.name,
+    `${t("pickup")}：${displayPlaceName(order.pickup, lang, fleet.landmarks)}`,
+    order.dropoff ? `${t("dropoff")}：${displayPlaceName(order.dropoff, lang, fleet.landmarks)}` : "",
+    driverName ? `${t("driverInfo")}：${driverName}` : t("noDriver"),
+    plate ? plate : "",
+    order.etaMinutes ? t("etaMinutes", { min: order.etaMinutes }) : "",
+    order.note ? order.note : "",
   ]
     .filter(Boolean)
     .join("\n");
@@ -806,12 +886,16 @@ function TrackingCard({
   schema,
   addresses,
   onNew,
+  lang,
+  t,
 }: {
   order: Order;
   fleet: Fleet;
   schema: OrdersSchema | null;
   addresses: SavedAddress[];
   onNew: () => void;
+  lang: PassengerLang;
+  t: TFn;
 }) {
   const currentIndex = STEPS.findIndex((step) => step.status === order.status);
   const driver = matchDriver(fleet, order.driverName);
@@ -821,7 +905,7 @@ function TrackingCard({
   const quote = order.distanceKm != null ? quoteTrip(fleet.fare, order.distanceKm, new Date(order.createdAt)) : null;
   const [copied, setCopied] = useState(false);
   const [cancelOpen, setCancelOpen] = useState(false);
-  const [cancelReason, setCancelReason] = useState<(typeof CANCEL_REASONS)[number]>("行程變更");
+  const [cancelReason, setCancelReason] = useState<(typeof CANCEL_REASON_KEYS)[number]["zh"]>("行程變更");
   const [cancelBusy, setCancelBusy] = useState(false);
   const [cancelError, setCancelError] = useState<string | null>(null);
   const [pickupPoint, setPickupPoint] = useState<{ lat: number; lng: number } | null>(null);
@@ -849,7 +933,7 @@ function TrackingCard({
       return;
     }
     let active = true;
-    void searchPlaces(order.pickup)
+    void searchPlaces(order.pickup, "zh-TW")
       .then((hits) => {
         if (active && hits[0]) setPickupPoint({ lat: hits[0].lat, lng: hits[0].lng });
       })
@@ -863,7 +947,7 @@ function TrackingCard({
 
   async function confirmCancel() {
     if (!schema) {
-      setCancelError("正在連線資料庫，請稍候再取消。");
+      setCancelError(t("errCancelWait"));
       return;
     }
     setCancelBusy(true);
@@ -879,7 +963,7 @@ function TrackingCard({
   }
 
   async function copyTrip() {
-    const text = tripShareText(order, driver?.name ?? "", driver?.plate ?? "");
+    const text = tripShareText(order, driver?.name ?? "", driver?.plate ?? "", lang, fleet, t);
     try {
       await navigator.clipboard.writeText(text);
     } catch {
@@ -897,30 +981,30 @@ function TrackingCard({
     <section className="space-y-3 rounded-3xl bg-white p-4 shadow-sm">
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
-          <p className="whitespace-nowrap text-sm text-zinc-500">訂單 #{String(order.id).slice(0, 8)} · {formatTime(order.createdAt)}</p>
-          <h2 className="mt-1 truncate text-lg font-bold">{order.pickup}{order.dropoff ? ` → ${order.dropoff}` : ""}</h2>
+          <p className="whitespace-nowrap text-sm text-zinc-500">{t("orderNo", { id: String(order.id).slice(0, 8), time: formatTime(order.createdAt) })}</p>
+          <h2 className="mt-1 truncate text-lg font-bold">{displayPlaceName(order.pickup, lang, fleet.landmarks)}{order.dropoff ? ` → ${displayPlaceName(order.dropoff, lang, fleet.landmarks)}` : ""}</h2>
         </div>
-        <StatusBadge status={order.status} />
+        <StatusBadge status={order.status} label={statusLabel(order.status, t)} />
       </div>
 
-      {order.lineDisplayName ? <p className="text-sm text-zinc-600">乘客 {order.lineDisplayName}（LINE）</p> : null}
+      {order.lineDisplayName ? <p className="text-sm text-zinc-600">{t("passengerLine", { name: order.lineDisplayName })}</p> : null}
       {order.status === "pending" ? (
         <p className="flex items-center justify-center gap-2 rounded-2xl bg-amber-50 px-3 py-3 text-sm font-semibold text-amber-950">
           <LoaderCircle className="size-4 animate-spin" />
           <span className="size-2 animate-pulse rounded-full bg-amber-500" />
-          <span className="whitespace-nowrap">正在搜尋附近司機…</span>
+          <span className="whitespace-nowrap">{t("searching")}</span>
         </p>
       ) : (
         <p className={`rounded-2xl p-3 text-sm ${order.status === "accepted" ? "bg-sky-50 font-medium text-sky-950" : "bg-amber-50 text-amber-950"}`}>
-          {orderStatusHint(order.status)}
+          {orderStatusHint(order.status, t)}
         </p>
       )}
       {order.status === "cancelled" && order.cancelReason ? (
-        <p className="text-sm text-zinc-500">取消原因：{order.cancelReason}</p>
+        <p className="text-sm text-zinc-500">{t("cancelReasonLabel", { reason: order.cancelReason })}</p>
       ) : null}
 
       {order.status === "accepted" && order.arrivedAt ? (
-        <p className="rounded-2xl bg-emerald-500 px-4 py-3 text-center text-base font-bold text-white">司機已抵達上車點，請準備上車</p>
+        <p className="rounded-2xl bg-emerald-500 px-4 py-3 text-center text-base font-bold text-white">{t("arrivedBanner")}</p>
       ) : null}
 
       {showLiveMap ? (
@@ -931,14 +1015,10 @@ function TrackingCard({
             driverLat={order.driverLat}
             driverLng={order.driverLng}
           />
-          <p className="text-xs text-zinc-500">綠點是上車點，小車是司機目前位置。位置約每 5 秒更新。</p>
+          <p className="text-xs text-zinc-500">{t("mapLegend")}</p>
           {order.status === "accepted" && !order.arrivedAt ? (
             <p className="rounded-2xl bg-sky-50 px-3 py-2 text-sm font-semibold text-sky-950">
-              {driverKm != null
-                ? `司機距離您約 ${driverKm.toFixed(1)} 公里 · 預計 ${liveEta} 分鐘後到達`
-                : schema && (!schema.has.driver_lat || !schema.has.driver_lng)
-                  ? "資料庫尚未擴充司機位置欄位，暫時無法顯示即時距離。"
-                  : "正在取得司機位置…"}
+              {driverKm != null ? t("driverDistance", { km: driverKm.toFixed(1), min: liveEta ?? 1 }) : t("driverLocMissing")}
             </p>
           ) : null}
         </div>
@@ -957,7 +1037,7 @@ function TrackingCard({
                 >
                   {reached ? <Check className="size-3.5" /> : index + 1}
                 </span>
-                <span className={`whitespace-nowrap text-sm ${reached ? "font-medium text-zinc-900" : "text-zinc-400"}`}>{step.label}</span>
+                <span className={`whitespace-nowrap text-sm ${reached ? "font-medium text-zinc-900" : "text-zinc-400"}`}>{t(step.key)}</span>
               </li>
             );
           })}
@@ -966,89 +1046,85 @@ function TrackingCard({
 
       {showDriver ? (
         <div className="space-y-3 rounded-3xl bg-zinc-950 p-5 text-white">
-          <p className="text-sm text-amber-200">司機資訊</p>
+          <p className="text-sm text-amber-200">{t("driverInfo")}</p>
           <p className="text-3xl font-bold leading-tight">{driver.name}</p>
-          <p className="text-2xl font-bold tracking-wide text-amber-300">{driver.plate || "車牌未填"}</p>
-          <p className="text-sm text-zinc-300">車輛 {driver.vehicle || "未填車型／顏色"}</p>
+          <p className="text-2xl font-bold tracking-wide text-amber-300">{driver.plate || t("noPlate")}</p>
+          <p className="text-sm text-zinc-300">{t("vehicle", { name: driver.vehicle || t("vehicleUnknown") })}</p>
           {order.status === "accepted" ? (
             <p className="rounded-2xl bg-amber-400 px-4 py-3 text-lg font-bold text-zinc-950">
-              {order.arrivedAt
-                ? "司機已抵達上車點"
-                : liveEta
-                  ? `預計 ${liveEta} 分鐘後到達`
-                  : "已接單，抵達時間待司機回報"}
+              {order.arrivedAt ? t("etaArrived") : liveEta ? t("etaMinutes", { min: liveEta }) : t("etaWait")}
             </p>
           ) : null}
           {contactHref ? (
             <a href={contactHref} className="flex h-14 items-center justify-center gap-2 rounded-2xl bg-sky-500 text-lg font-bold text-white">
               <Phone className="size-5" />
-              聯絡司機
+              {t("callDriver")}
             </a>
           ) : (
-            <p className="rounded-2xl bg-white/10 px-4 py-3 text-sm">司機尚未留下電話或 LINE</p>
+            <p className="rounded-2xl bg-white/10 px-4 py-3 text-sm">{t("noContact")}</p>
           )}
           {line && driver.phone ? (
             <a href={line} target="_blank" rel="noreferrer" className="flex h-12 items-center justify-center gap-2 rounded-2xl bg-[#06c755] font-semibold text-white">
               <MessageCircle className="size-4" />
-              用 LINE 聯絡
+              {t("lineContact")}
             </a>
           ) : null}
           <button type="button" onClick={() => void copyTrip()} className="flex h-14 w-full items-center justify-center gap-2 rounded-2xl bg-white text-lg font-bold text-zinc-950">
             <Copy className="size-5" />
-            {copied ? "已複製，可貼到 LINE" : "複製行程資訊"}
+            {copied ? t("copied") : t("copyTrip")}
           </button>
         </div>
       ) : null}
 
       {order.status === "completed" && order.fare != null ? (
         <div className="flex justify-between rounded-2xl bg-zinc-50 p-3 text-sm">
-          <span className="text-zinc-500">實收車資</span>
+          <span className="text-zinc-500">{t("actualFare")}</span>
           <span className="font-semibold">{formatCurrency(order.fare)}</span>
         </div>
       ) : (
         <div className="rounded-2xl bg-zinc-50 p-3">
-          <CompactMeterFare quote={quote} amount={order.estimatedFare ?? quote?.fare ?? null} />
+          <CompactMeterFare quote={quote} amount={order.estimatedFare ?? quote?.fare ?? null} t={t} />
         </div>
       )}
 
-      {!done ? <p className="text-center text-xs text-zinc-400">狀態會自動更新，不用重新整理</p> : null}
+      {!done ? <p className="text-center text-xs text-zinc-400">{t("autoUpdate")}</p> : null}
 
       {canCancel ? (
         cancelOpen ? (
           <div className="space-y-2 rounded-2xl bg-zinc-50 p-3">
-            <p className="text-sm font-semibold">請選擇取消原因</p>
+            <p className="text-sm font-semibold">{t("cancelReason")}</p>
             <div className="grid grid-cols-3 gap-1.5">
-              {CANCEL_REASONS.map((reason) => (
+              {CANCEL_REASON_KEYS.map((reason) => (
                 <button
-                  key={reason}
+                  key={reason.zh}
                   type="button"
-                  onClick={() => setCancelReason(reason)}
-                  className={`h-11 whitespace-nowrap rounded-xl text-sm font-semibold ${cancelReason === reason ? "bg-zinc-900 text-white" : "bg-white text-zinc-700 ring-1 ring-zinc-200"}`}
+                  onClick={() => setCancelReason(reason.zh)}
+                  className={`h-11 whitespace-nowrap rounded-xl text-sm font-semibold ${cancelReason === reason.zh ? "bg-zinc-900 text-white" : "bg-white text-zinc-700 ring-1 ring-zinc-200"}`}
                 >
-                  {reason}
+                  {t(reason.key)}
                 </button>
               ))}
             </div>
             {cancelError ? <ErrorBox message={cancelError} /> : null}
             <div className="grid grid-cols-2 gap-2">
               <button type="button" onClick={() => setCancelOpen(false)} className="h-12 rounded-2xl bg-white font-semibold text-zinc-700 ring-1 ring-zinc-200">
-                返回
+                {t("back")}
               </button>
               <button type="button" disabled={cancelBusy} onClick={() => void confirmCancel()} className="h-12 rounded-2xl bg-rose-600 font-semibold text-white disabled:opacity-60">
-                {cancelBusy ? "取消中…" : "確認取消"}
+                {cancelBusy ? t("cancelling") : t("confirmCancel")}
               </button>
             </div>
           </div>
         ) : (
           <button type="button" onClick={() => setCancelOpen(true)} className="h-12 w-full whitespace-nowrap rounded-2xl bg-white font-semibold text-rose-700 ring-1 ring-rose-200">
-            取消叫車
+            {t("cancelRide")}
           </button>
         )
       ) : null}
 
       {order.status === "pending" ? null : (
         <button type="button" onClick={onNew} className="h-12 w-full whitespace-nowrap rounded-2xl bg-zinc-900 font-semibold text-white">
-          {done ? "再叫一台車" : "叫另一台車"}
+          {done ? t("bookAgain") : t("bookAnother")}
         </button>
       )}
     </section>

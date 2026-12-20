@@ -34,6 +34,7 @@ export async function GET(request: Request) {
   const query = url.searchParams.get("q")?.trim() ?? "";
   const lat = url.searchParams.get("lat");
   const lng = url.searchParams.get("lng");
+  const lang = url.searchParams.get("lang")?.trim() || "zh-TW";
 
   try {
     if (query) {
@@ -43,6 +44,7 @@ export async function GET(request: Request) {
       search.searchParams.set("addressdetails", "1");
       search.searchParams.set("limit", "6");
       search.searchParams.set("countrycodes", "tw");
+      search.searchParams.set("accept-language", lang);
       search.searchParams.set("viewbox", "121.45,24.15,121.75,23.85");
       const response = await fetch(search, { headers: HEADERS, cache: "no-store" });
       if (!response.ok) return Response.json({ error: "地址搜尋暫時無法使用，請改手動輸入。" }, { status: 502 });
@@ -56,6 +58,7 @@ export async function GET(request: Request) {
       reverse.searchParams.set("lon", lng);
       reverse.searchParams.set("format", "jsonv2");
       reverse.searchParams.set("zoom", "18");
+      reverse.searchParams.set("accept-language", lang);
       const response = await fetch(reverse, { headers: HEADERS, cache: "no-store" });
       if (!response.ok) return Response.json({ error: "無法把地圖位置轉成地址，請改手動輸入。" }, { status: 502 });
       const hit = toHit((await response.json()) as NominatimHit);
