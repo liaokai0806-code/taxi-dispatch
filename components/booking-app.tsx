@@ -119,6 +119,7 @@ function BookingView({ fleet, unknownCode, fromLine }: { fleet: Fleet; unknownCo
   const trackingId = overrideId === undefined ? storedOrderId : overrideId;
   const { order: tracked, loading: trackingLoading } = useTrackedOrder(trackingId);
   const current = tracked ?? (created && String(created.id) === trackingId ? created : null);
+  const tripEnded = Boolean(current && (current.status === "picked_up" || current.status === "completed"));
 
   const bookingClosed = schema != null && !fleetCanUseData(fleet, schema);
   const bothChosen = Boolean(pickup.address.trim() && dropoff.address.trim());
@@ -245,9 +246,25 @@ function BookingView({ fleet, unknownCode, fromLine }: { fleet: Fleet; unknownCo
     window.localStorage.removeItem(lastOrderKey(fleet));
     setOverrideId(null);
     setCreated(null);
+    setPickup(emptyPlace);
+    setDropoff(emptyPlace);
     setNote(profile.defaultNote);
+    setNeeds([]);
+    setPaymentType("cash");
+    setRideWhen("now");
+    setPriority(false);
+    setManualKm(null);
     setStep(1);
+    setTab("book");
   }
+
+  useEffect(() => {
+    if (!tripEnded) return;
+    const timer = window.setTimeout(() => startNewBooking(), 3000);
+    return () => window.clearTimeout(timer);
+    // Reset only when the tracked trip first becomes picked up or completed.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tripEnded, current?.id]);
 
   return (
     <div className={`min-h-screen bg-[#f4f1ea] ${tab === "book" && !current ? "pb-36" : "pb-56"}`}>
@@ -312,6 +329,15 @@ function BookingView({ fleet, unknownCode, fromLine }: { fleet: Fleet; unknownCo
               setNote((current) => current || next.defaultNote);
             }}
           />
+        ) : tripEnded ? (
+          <section className="space-y-3 rounded-3xl bg-white p-5 shadow-sm">
+            <p className="rounded-2xl bg-emerald-500 px-4 py-4 text-center text-base font-bold text-white">
+              您已上車，祝您旅途愉快！（訂單已存入叫車紀錄）
+            </p>
+            <button type="button" onClick={startNewBooking} className="h-12 w-full rounded-2xl bg-zinc-900 font-semibold text-white">
+              立即返回叫車
+            </button>
+          </section>
         ) : current ? (
           <TrackingCard order={current} fleet={fleet} schema={schema} addresses={addresses} onNew={startNewBooking} />
         ) : !line.ready ? (

@@ -1,21 +1,22 @@
 "use client";
 
-import { useEffect, useState, useSyncExternalStore } from "react";
-import { Flag, Hand, LoaderCircle, MapPin, Navigation, RefreshCw, UserCheck } from "lucide-react";
-import { MeterFare } from "@/components/meter-fare";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { Flag, Hand, MapPin, Navigation, RefreshCw, UserCheck } from "lucide-react";
 import { RoleHeader } from "@/components/role-header";
 import { ErrorBox, Loading, RealtimeIndicator, SchemaNotice, StatusBadge } from "@/components/ui";
-import { isActiveDriver, mapsEmbedUrl, mapsNavUrl, placePoint, matchDriver, packDriver, type DriverProfile, type Fleet, type Landmark } from "@/lib/fleets";
-import { fareRate, quoteTrip } from "@/src/lib/fare";
-import { formatTime, minutesSince, taipeiDayRange } from "@/lib/format";
-import { updateDriverLocation, updateOrder, type Order, type OrdersSchema } from "@/lib/orders";
+import { isActiveDriver, mapsNavUrl, matchDriver, packDriver, type DriverProfile, type Fleet } from "@/lib/fleets";
+import { quoteTrip } from "@/src/lib/fare";
+import { formatCurrency, taipeiDayRange } from "@/lib/format";
+import { PAYMENT_LABELS, updateDriverLocation, updateOrder, type Order, type OrdersSchema } from "@/lib/orders";
 import { useDrivers } from "@/lib/use-drivers";
 import { useFleet } from "@/lib/use-fleet";
-import { useLiveOrders, useNow } from "@/lib/use-orders";
+import { useLiveOrders } from "@/lib/use-orders";
 
 type Tab = "pending" | "mine" | "done";
 
 const driverKey = (fleet: Fleet) => `taxi:driver:${fleet.code}`;
+const SERVICE_TAGS = ["大件行李", "寵物友善", "無障礙", "嬰兒推車", "安靜不聊天", "需要收據"] as const;
+const TAP_LOCK_MS = 900;
 
 function useStoredDriver(fleet: Fleet) {
   const key = driverKey(fleet);
@@ -44,6 +45,10 @@ function playChime() {
   }
 }
 
+function noteTags(note: string) {
+  return SERVICE_TAGS.filter((tag) => note.includes(tag));
+}
+
 export function DriverApp() {
   const { fleet, unknownCode } = useFleet();
   return <DriverView key={fleet.code} fleet={fleet} unknownCode={unknownCode} />;
@@ -56,26 +61,31 @@ function DriverView({ fleet, unknownCode }: { fleet: Fleet; unknownCode: string 
   });
   const { orders, setOrders, schema, loading, error, realtime, freshIds, reload } = useLiveOrders(fleet, range);
   const { drivers } = useDrivers(fleet);
-  const now = useNow();
   const storedDriver = useStoredDriver(fleet);
   const [overrideDriver, setOverrideDriver] = useState<string | undefined>(undefined);
   const driverName = overrideDriver ?? storedDriver;
   const found = drivers.find((driver) => driver.name === driverName) ?? null;
   const me = found && isActiveDriver(found) ? found : null;
   const [tab, setTab] = useState<Tab>("pending");
-  const [busyId, setBusyId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [queueOn, setQueueOn] = useState(false);
   const [skipped, setSkipped] = useState<string[]>([]);
   const [etaOrder, setEtaOrder] = useState<Order | null>(null);
   const [seconds, setSeconds] = useState(20);
   const [locateHint, setLocateHint] = useState<string | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
+  const ordersRef = useRef(orders);
+  const lastTap = useRef(0);
+  const chain = useRef(Promise.resolve());
+  ordersRef.current = orders;
 
   const pending = orders.filter((order) => order.status === "pending");
   const isMine = (order: Order) => !schema?.has.driver_info || matchDriver({ ...fleet, drivers }, order.driverName)?.name === me?.name;
   const mine = orders
     .filter((order) => (order.status === "accepted" || order.status === "picked_up") && isMine(order))
     .sort((a, b) => Number(a.isQueued) - Number(b.isQueued) || (b.acceptedAt ?? b.createdAt).localeCompare(a.acceptedAt ?? a.createdAt));
+  const current = mine.find((order) => !order.isQueued) ?? mine[0] ?? null;
+  const queued = mine.find((order) => order.isQueued && order.id !== current?.id) ?? null;
   const carrying = mine.some((order) => order.status === "picked_up" && !order.isQueued);
   const hasCurrent = mine.some((order) => !order.isQueued);
   const hasQueued = mine.some((order) => order.isQueued);
@@ -84,7 +94,7 @@ function DriverView({ fleet, unknownCode }: { fleet: Fleet; unknownCode: string 
     me && !etaOrder
       ? pending.find((order) => !skipped.includes(String(order.id)) && (!hasCurrent || (carrying && queueOn && !hasQueued))) ?? null
       : null;
-  const todayFrom = taipeiDayRange(new Date(now)).from;
+  const todayFrom = taipeiDayRange(new Date()).from;
   const done = orders.filter((order) => order.status === "completed" && isMine(order) && order.createdAt >= todayFrom);
 
   const freshPendingCount = pending.filter((order) => freshIds.has(String(order.id))).length;
@@ -102,11 +112,11 @@ function DriverView({ fleet, unknownCode }: { fleet: Fleet; unknownCode: string 
       return;
     }
     if (!schema.has.driver_lat || !schema.has.driver_lng || !schema.has.driver_location_updated_at) {
-      setLocateHint("資料庫尚未有司機位置欄位，乘客暫時看不到你的即時位置。");
+      setLocateHint("尚未開啟即時位置回報");
       return;
     }
     if (!navigator.geolocation) {
-      setLocateHint("這支手機無法定位，乘客暫時看不到你的即時位置。");
+      setLocateHint("這支手機無法定位");
       return;
     }
 
@@ -117,18 +127,17 @@ function DriverView({ fleet, unknownCode }: { fleet: Fleet; unknownCode: string 
       if (now - lastSent < 4500) return;
       lastSent = now;
       void Promise.all(ids.map((id) => updateDriverLocation(id, schema, lat, lng))).catch(() => {
-        setLocateHint("位置已取得，但寫入訂單失敗。請確認資料庫已擴充司機位置欄位。");
+        setLocateHint("位置寫入失敗");
       });
     };
-    const onError = (error: GeolocationPositionError) => {
-      if (error.code === error.PERMISSION_DENIED) setLocateHint("定位被拒絕。請允許位置權限，乘客才能看到你的即時位置。");
-      else setLocateHint("目前無法取得定位，乘客暫時看不到你的即時位置。");
+    const onError = (geoError: GeolocationPositionError) => {
+      setLocateHint(geoError.code === geoError.PERMISSION_DENIED ? "請允許定位" : "目前無法定位");
     };
 
-    setLocateHint("正在回報即時位置給乘客…");
+    setLocateHint("定位回報中");
     const watchId = navigator.geolocation.watchPosition(
       (position) => {
-        setLocateHint("正在回報即時位置給乘客…");
+        setLocateHint("定位回報中");
         publish(position.coords.latitude, position.coords.longitude);
       },
       onError,
@@ -165,33 +174,144 @@ function DriverView({ fleet, unknownCode }: { fleet: Fleet; unknownCode: string 
     if (offerId && seconds <= 0) setSkipped((prev) => (prev.includes(offerId) ? prev : [...prev, offerId]));
   }, [offerId, seconds]);
 
+  useEffect(() => {
+    if (!toast) return;
+    const timer = window.setTimeout(() => setToast(null), 1600);
+    return () => window.clearTimeout(timer);
+  }, [toast]);
+
   function chooseDriver(driver: DriverProfile) {
     window.localStorage.setItem(driverKey(fleet), driver.name);
     setOverrideDriver(driver.name);
   }
 
-  async function act(order: Order, run: (schema: OrdersSchema) => Promise<Order>, nextTab?: Tab) {
-    if (!schema) return;
-    setBusyId(String(order.id));
-    setActionError(null);
-    try {
-      const updated = await run(schema);
-      setOrders((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
-      if (nextTab) setTab(nextTab);
-    } catch (err) {
-      setActionError(err instanceof Error ? err.message : String(err));
-      void reload();
-    } finally {
-      setBusyId(null);
-    }
+  function tapLocked() {
+    const now = Date.now();
+    if (now - lastTap.current < TAP_LOCK_MS) return true;
+    lastTap.current = now;
+    return false;
   }
 
-  const list = tab === "pending" ? pending : tab === "mine" ? mine : done;
+  function patchLocal(id: string | number, patch: Partial<Order>) {
+    setOrders((prev) => prev.map((item) => (item.id === id ? { ...item, ...patch } : item)));
+  }
+
+  function runSynced(work: () => Promise<void>) {
+    chain.current = chain.current.then(work).catch(() => {});
+  }
+
+  function latestOrder(order: Order) {
+    return ordersRef.current.find((item) => item.id === order.id) ?? order;
+  }
+
+  function acceptOrder(order: Order, minutes: number) {
+    if (!schema || !me || tapLocked()) return;
+    const queuedTrip = carrying;
+    setEtaOrder(null);
+    setActionError(null);
+    patchLocal(order.id, {
+      status: "accepted",
+      rawStatus: "assigned",
+      driverName: packDriver(me),
+      etaMinutes: minutes,
+      isQueued: queuedTrip,
+    });
+    setTab("mine");
+    setToast("已接單");
+    runSynced(async () => {
+      try {
+        const updated = await updateOrder(order, schema, {
+          status: "accepted",
+          driverName: packDriver(me),
+          etaMinutes: minutes,
+          isQueued: queuedTrip,
+        });
+        setOrders((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+      } catch (err) {
+        setActionError(err instanceof Error ? err.message : String(err));
+        void reload();
+      }
+    });
+  }
+
+  function markArrived(order: Order) {
+    if (!schema || tapLocked()) return;
+    setActionError(null);
+    patchLocal(order.id, { arrivedAt: new Date().toISOString() });
+    setToast("已通知乘客抵達");
+    runSynced(async () => {
+      try {
+        const updated = await updateOrder(latestOrder(order), schema, {
+          arrivedAt: new Date().toISOString(),
+        });
+        setOrders((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+      } catch (err) {
+        setActionError(err instanceof Error ? err.message : String(err));
+        void reload();
+      }
+    });
+  }
+
+  function markPickedUp(order: Order) {
+    if (!schema || tapLocked()) return;
+    setActionError(null);
+    patchLocal(order.id, { status: "picked_up", rawStatus: "picked_up" });
+    setToast("乘客已上車");
+    runSynced(async () => {
+      try {
+        const source = latestOrder(order);
+        const updated = await updateOrder(
+          { ...source, rawStatus: source.status === "picked_up" ? order.rawStatus : source.rawStatus },
+          schema,
+          { status: "picked_up" },
+        );
+        setOrders((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+      } catch (err) {
+        setActionError(err instanceof Error ? err.message : String(err));
+        void reload();
+      }
+    });
+  }
+
+  function completeTrip(order: Order) {
+    if (!schema || tapLocked()) return;
+    const nextQueued = mine.find((item) => item.isQueued);
+    setActionError(null);
+    patchLocal(order.id, { status: "completed", rawStatus: "dropped_off" });
+    if (nextQueued) patchLocal(nextQueued.id, { isQueued: false });
+    setTab(nextQueued ? "mine" : "done");
+    setToast(nextQueued ? "完成，開始下一單" : "行程完成");
+    runSynced(async () => {
+      try {
+        const quote = order.distanceKm != null ? quoteTrip(fleet.fare, order.distanceKm, new Date(order.createdAt)) : null;
+        const source = latestOrder(order);
+        const updated = await updateOrder(
+          { ...source, rawStatus: source.status === "completed" ? order.rawStatus : source.rawStatus },
+          schema,
+          {
+            status: "completed",
+            fare: quote?.fare ?? order.estimatedFare ?? order.fare ?? undefined,
+          },
+        );
+        setOrders((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+        if (nextQueued) {
+          const next = await updateOrder(nextQueued, schema, { isQueued: false });
+          setOrders((prev) => prev.map((item) => (item.id === next.id ? next : item)));
+        }
+      } catch (err) {
+        setActionError(err instanceof Error ? err.message : String(err));
+        void reload();
+      }
+    });
+  }
+
+  const canWrite = Boolean(schema?.has.status);
+  const showTaskBar = tab === "mine" && current && (current.status === "accepted" || current.status === "picked_up");
 
   return (
-    <div className="min-h-screen bg-[#f4f1ea] pb-8">
+    <div className={`min-h-screen bg-[#f4f1ea] ${showTaskBar ? "pb-52" : "pb-8"}`}>
       <RoleHeader fleet={fleet} title="司機接單" actions={<RealtimeIndicator state={realtime} />} />
-      <div className="mx-auto max-w-xl space-y-4 px-4 py-5">
+      <div className="mx-auto max-w-xl space-y-3 px-4 py-4">
         {unknownCode ? <ErrorBox message={`找不到車行代碼「${unknownCode}」，已改為 ${fleet.name}。`} /> : null}
         <DriverPicker drivers={drivers.filter(isActiveDriver)} me={me} onChoose={chooseDriver} />
         <button
@@ -201,33 +321,31 @@ function DriverView({ fleet, unknownCode }: { fleet: Fleet; unknownCode: string 
             setQueueOn(next);
             window.localStorage.setItem(`taxi:queue:${fleet.code}`, next ? "1" : "0");
           }}
-          className={`flex h-14 w-full items-center justify-between rounded-2xl px-4 text-base font-semibold shadow-sm ${
+          className={`flex h-12 w-full items-center justify-between rounded-2xl px-4 text-sm font-semibold shadow-sm ${
             queueOn ? "bg-emerald-600 text-white" : "bg-white text-zinc-800"
           }`}
         >
-          <span>允許載客中接下一單</span>
+          <span>載客中預接下一單</span>
           <span>{queueOn ? "ON" : "OFF"}</span>
         </button>
         <SchemaNotice schema={schema} need={["status", "driver_info", "payment_type", "subsidy_amount", "driver_lat", "driver_lng", "driver_location_updated_at", "arrived_at"]} />
         {error ? <ErrorBox message={error} /> : null}
         {actionError ? <ErrorBox message={actionError} /> : null}
-        {locateHint ? <p className="rounded-2xl bg-sky-50 px-4 py-3 text-sm text-sky-950">{locateHint}</p> : null}
+        {locateHint && current?.status === "accepted" ? <p className="text-center text-xs text-zinc-500">{locateHint}</p> : null}
 
         <div className="grid grid-cols-3 gap-1 rounded-2xl bg-white p-1 shadow-sm">
           {(
             [
-              ["pending", `待接單 ${pending.length}`],
-              ["mine", `我的任務 ${mine.length}`],
-              ["done", `今日完成 ${done.length}`],
+              ["pending", `待接 ${pending.length}`],
+              ["mine", `任務 ${mine.length}`],
+              ["done", `完成 ${done.length}`],
             ] as const
           ).map(([key, label]) => (
             <button
               key={key}
               type="button"
               onClick={() => setTab(key)}
-              className={`rounded-xl py-2.5 text-sm font-semibold transition ${
-                tab === key ? "bg-zinc-900 text-white" : "text-zinc-600 hover:bg-zinc-100"
-              }`}
+              className={`rounded-xl py-2 text-sm font-semibold ${tab === key ? "bg-zinc-900 text-white" : "text-zinc-600"}`}
             >
               {label}
             </button>
@@ -236,53 +354,98 @@ function DriverView({ fleet, unknownCode }: { fleet: Fleet; unknownCode: string 
 
         {loading ? (
           <Loading label="正在載入訂單…" />
-        ) : list.length === 0 ? (
-          <div className="rounded-2xl border border-dashed border-zinc-300 bg-white p-10 text-center text-sm text-zinc-500">
-            {tab === "pending" ? "目前沒有待接訂單，新訂單會自動出現在最上方" : tab === "mine" ? "你目前沒有進行中的任務" : "今天還沒有完成的行程"}
-            <button type="button" onClick={() => void reload()} className="mx-auto mt-3 flex items-center gap-1 text-zinc-700 underline">
-              <RefreshCw className="size-4" /> 重新整理
-            </button>
-          </div>
+        ) : tab === "mine" ? (
+          current ? (
+            <div className="space-y-3">
+              <ActiveTripCard order={current} />
+              {queued ? <p className="rounded-2xl bg-amber-50 px-4 py-3 text-sm font-semibold text-amber-900">下一單：{queued.pickup} → {queued.dropoff}</p> : null}
+            </div>
+          ) : (
+            <EmptyState label="目前沒有進行中任務" onReload={() => void reload()} />
+          )
+        ) : tab === "pending" ? (
+          pending.length === 0 ? (
+            <EmptyState label="目前沒有待接訂單" onReload={() => void reload()} />
+          ) : (
+            <ul className="space-y-3">
+              {pending.map((order) => (
+                <li key={String(order.id)} className="rounded-2xl bg-white p-4 shadow-sm">
+                  <TripSummary order={order} />
+                  <button
+                    type="button"
+                    disabled={!canWrite || !me}
+                    onClick={() => setEtaOrder(order)}
+                    className="mt-3 flex h-14 w-full items-center justify-center gap-2 rounded-2xl bg-amber-400 text-lg font-bold text-zinc-950 disabled:opacity-50"
+                  >
+                    <Hand className="size-5" />
+                    {me ? "接單" : "請先選擇司機"}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )
+        ) : done.length === 0 ? (
+          <EmptyState label="今天還沒有完成行程" onReload={() => void reload()} />
         ) : (
           <ul className="space-y-3">
-            {list.map((order) => (
-              <DriverOrderCard
-                key={String(order.id)}
-                order={order}
-                schema={schema}
-                me={me}
-                fleet={fleet}
-                landmarks={fleet.landmarks}
-                fresh={freshIds.has(String(order.id))}
-                waitedMin={minutesSince(order.createdAt, now)}
-                busy={busyId === String(order.id)}
-                onAccept={() => setEtaOrder(order)}
-                onArrived={() => act(order, (s) => updateOrder(order, s, { arrivedAt: new Date().toISOString() }))}
-                onPickup={() => act(order, (s) => updateOrder(order, s, { status: "picked_up" }))}
-                onComplete={() => {
-                  const quote = order.distanceKm != null ? quoteTrip(fleet.fare, order.distanceKm, new Date(order.createdAt)) : null;
-                  const queued = mine.find((item) => item.isQueued);
-                  void act(
-                    order,
-                    async (s) => {
-                      const updated = await updateOrder(order, s, {
-                        status: "completed",
-                        fare: quote?.fare ?? order.estimatedFare ?? order.fare ?? undefined,
-                      });
-                      if (queued) {
-                        const next = await updateOrder(queued, s, { isQueued: false });
-                        setOrders((prev) => prev.map((item) => (item.id === next.id ? next : item)));
-                      }
-                      return updated;
-                    },
-                    queued ? "mine" : "done",
-                  );
-                }}
-              />
+            {done.map((order) => (
+              <li key={String(order.id)} className="rounded-2xl bg-white p-4 shadow-sm">
+                <TripSummary order={order} />
+              </li>
             ))}
           </ul>
         )}
       </div>
+
+      {showTaskBar && current ? (
+        <div className="fixed inset-x-0 bottom-0 z-20 border-t border-zinc-200 bg-white/95 px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] backdrop-blur">
+          <div className="mx-auto flex max-w-xl flex-col gap-2">
+            {current.status === "accepted" ? (
+              <>
+                <a href={mapsNavUrl(current.pickup, fleet.landmarks)} target="_blank" rel="noreferrer" className="flex h-14 items-center justify-center gap-2 rounded-2xl bg-zinc-900 text-lg font-bold text-white">
+                  <Navigation className="size-5" />
+                  開啟 Google Maps 導航
+                </a>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    disabled={!canWrite || !schema?.has.arrived_at || Boolean(current.arrivedAt)}
+                    onClick={() => markArrived(current)}
+                    className="h-14 rounded-2xl bg-amber-400 text-base font-bold text-zinc-950 disabled:opacity-50"
+                  >
+                    {current.arrivedAt ? "已抵達" : "我已抵達"}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!canWrite}
+                    onClick={() => markPickedUp(current)}
+                    className="h-14 rounded-2xl bg-sky-500 text-base font-bold text-white disabled:opacity-50"
+                  >
+                    乘客已上車
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                {current.dropoff ? (
+                  <a href={mapsNavUrl(current.dropoff, fleet.landmarks)} target="_blank" rel="noreferrer" className="flex h-14 items-center justify-center gap-2 rounded-2xl bg-zinc-900 text-lg font-bold text-white">
+                    <Navigation className="size-5" />
+                    開啟 Google Maps 導航（目的地）
+                  </a>
+                ) : null}
+                <button
+                  type="button"
+                  disabled={!canWrite}
+                  onClick={() => completeTrip(current)}
+                  className="h-14 rounded-2xl bg-emerald-600 text-lg font-bold text-white disabled:opacity-50"
+                >
+                  完成行程
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+      ) : null}
 
       {offer ? (
         <div className="fixed inset-x-0 bottom-0 z-30 bg-zinc-950/40 p-3">
@@ -291,16 +454,20 @@ function DriverView({ fleet, unknownCode }: { fleet: Fleet; unknownCode: string 
               <p className="text-sm font-semibold text-amber-700">新任務</p>
               <p className="text-sm font-bold text-rose-600">{Math.max(0, seconds)} 秒</p>
             </div>
-            <p className="mt-2 text-lg font-bold">{offer.pickup}</p>
-            <p className="text-lg font-bold">{offer.dropoff || "未填下車點"}</p>
-            <p className="mt-2 text-sm text-zinc-600">
-              {offer.distanceKm != null ? `${offer.distanceKm.toFixed(1)} 公里 · ` : ""}
-              預估 {offer.estimatedFare ?? "—"} 元
-            </p>
-            {offer.note ? <p className="mt-1 text-sm text-zinc-600">備註：{offer.note}</p> : null}
+            <p className="mt-2 text-2xl font-bold">{offer.pickup}</p>
+            <p className="text-2xl font-bold">{offer.dropoff || "未填下車點"}</p>
+            <p className="mt-2 text-lg font-bold text-amber-700">預估 {formatCurrency(offer.estimatedFare)}</p>
             <div className="mt-4 grid grid-cols-2 gap-2">
-              <button type="button" onClick={() => setSkipped((prev) => [...prev, String(offer.id)])} className="h-14 rounded-2xl bg-zinc-100 text-base font-semibold">
-                略過／拒絕
+              <button
+                type="button"
+                onClick={() => {
+                  if (tapLocked()) return;
+                  setSkipped((prev) => [...prev, String(offer.id)]);
+                  setToast("已略過");
+                }}
+                className="h-14 rounded-2xl bg-zinc-100 text-base font-semibold"
+              >
+                略過
               </button>
               <button type="button" onClick={() => setEtaOrder(offer)} className="h-14 rounded-2xl bg-amber-400 text-base font-bold text-zinc-950">
                 接受
@@ -313,29 +480,13 @@ function DriverView({ fleet, unknownCode }: { fleet: Fleet; unknownCode: string 
       {etaOrder ? (
         <div className="fixed inset-0 z-40 flex items-end bg-zinc-950/50 p-3">
           <div className="mx-auto w-full max-w-xl rounded-3xl bg-white p-4">
-            <p className="text-base font-semibold">預計幾分鐘後到達上車點？</p>
+            <p className="text-base font-semibold">預計幾分鐘後到達？</p>
             <div className="mt-3 grid grid-cols-2 gap-2">
               {[3, 5, 10, 15].map((minutes) => (
                 <button
                   key={minutes}
                   type="button"
-                  disabled={busyId != null}
-                  onClick={() => {
-                    const order = etaOrder;
-                    const queued = carrying;
-                    setEtaOrder(null);
-                    void act(
-                      order,
-                      (s) =>
-                        updateOrder(order, s, {
-                          status: "accepted",
-                          driverName: me ? packDriver(me) : null,
-                          etaMinutes: minutes,
-                          isQueued: queued,
-                        }),
-                      "mine",
-                    );
-                  }}
+                  onClick={() => acceptOrder(etaOrder, minutes)}
                   className="h-14 rounded-2xl bg-zinc-900 text-lg font-bold text-white"
                 >
                   {minutes} 分鐘
@@ -348,6 +499,12 @@ function DriverView({ fleet, unknownCode }: { fleet: Fleet; unknownCode: string 
           </div>
         </div>
       ) : null}
+
+      {toast ? (
+        <div className="fixed inset-x-0 top-4 z-50 flex justify-center px-4">
+          <p className="rounded-full bg-zinc-950 px-4 py-2 text-sm font-semibold text-white shadow-lg">{toast}</p>
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -356,11 +513,11 @@ function DriverPicker({ drivers, me, onChoose }: { drivers: DriverProfile[]; me:
   const [open, setOpen] = useState(false);
   if (me && !open) {
     return (
-      <div className="flex items-center justify-between rounded-2xl bg-white p-3 shadow-sm">
+      <div className="flex items-center justify-between rounded-2xl bg-white px-3 py-2 shadow-sm">
         <div className="flex items-center gap-2 text-sm">
           <UserCheck className="size-5 text-emerald-600" />
           <span>
-            目前登入：<b>{me.name}</b> · {me.plate || "未填車牌"}
+            <b>{me.name}</b> · {me.plate || "未填車牌"}
           </span>
         </div>
         <button type="button" onClick={() => setOpen(true)} className="text-sm text-zinc-500 underline">
@@ -384,9 +541,7 @@ function DriverPicker({ drivers, me, onChoose }: { drivers: DriverProfile[]; me:
             className="rounded-xl border border-zinc-200 p-3 text-left text-sm hover:border-amber-400 hover:bg-amber-50"
           >
             <b>{driver.name}</b>
-            <span className="block text-xs text-zinc-500">
-              {driver.plate || "未填車牌"} · {driver.vehicle || "未填車型"}
-            </span>
+            <span className="block text-xs text-zinc-500">{driver.plate || "未填車牌"}</span>
           </button>
         ))}
       </div>
@@ -394,151 +549,55 @@ function DriverPicker({ drivers, me, onChoose }: { drivers: DriverProfile[]; me:
   );
 }
 
-function DriverOrderCard({
-  order,
-  schema,
-  me,
-  fleet,
-  landmarks,
-  fresh,
-  waitedMin,
-  busy,
-  onAccept,
-  onArrived,
-  onPickup,
-  onComplete,
-}: {
-  order: Order;
-  schema: OrdersSchema | null;
-  me: DriverProfile | null;
-  fleet: Fleet;
-  landmarks: Landmark[];
-  fresh: boolean;
-  waitedMin: number;
-  busy: boolean;
-  onAccept: () => void;
-  onArrived: () => void;
-  onPickup: () => void;
-  onComplete: () => void;
-}) {
-  const canWrite = Boolean(schema?.has.status);
-  const quote = order.distanceKm != null ? quoteTrip(fleet.fare, order.distanceKm, new Date(order.createdAt)) : null;
-  const goingToDropoff = order.status === "picked_up";
-  const destination = goingToDropoff ? order.dropoff : order.pickup;
-  const point = destination ? placePoint(destination, landmarks) : null;
-
+function TripSummary({ order }: { order: Order }) {
+  const tags = noteTags(order.note);
   return (
-    <li
-      className={`rounded-2xl bg-white p-4 shadow-sm ring-2 transition ${
-        fresh ? "ring-amber-400 animate-[pulse_1.2s_ease-in-out_3]" : "ring-transparent"
-      }`}
-    >
-      <div className="flex items-center justify-between gap-2 text-xs text-zinc-500">
-        <span>
-          #{String(order.id).slice(0, 8)} · {formatTime(order.createdAt)} · {waitedMin} 分鐘前
-          {order.source.includes("LINE") ? <span className="ml-1 rounded bg-[#06c755] px-1.5 py-0.5 text-white">LINE</span> : null}
-        </span>
+    <div>
+      <div className="flex items-center justify-between gap-2">
+        <p className="text-xs text-zinc-500">#{String(order.id).slice(0, 8)}</p>
         <StatusBadge status={order.status} />
       </div>
-      {order.isQueued ? <p className="mt-2 text-sm font-semibold text-amber-700">下一趟待執行行程</p> : null}
-
-      <div className="mt-3 space-y-2">
-        <p className="flex items-start gap-2 text-base font-semibold">
-          <MapPin className="mt-0.5 size-5 shrink-0 text-emerald-600" />
-          {order.pickup}
-        </p>
-        {order.dropoff ? (
-          <p className="flex items-start gap-2 text-base font-semibold">
-            <Flag className="mt-0.5 size-5 shrink-0 text-rose-600" />
-            {order.dropoff}
-          </p>
-        ) : null}
-      </div>
-
-      <div className="mt-3 rounded-xl bg-zinc-50 p-3">
-        <MeterFare quote={quote} rateLabel={fareRate(fleet.fare, new Date(order.createdAt)).rateLabel} amount={quote?.fare ?? order.estimatedFare} />
-      </div>
-      {order.lineDisplayName ? <p className="mt-2 text-sm text-zinc-600">乘客 {order.lineDisplayName}（LINE）</p> : null}
-      {order.note ? <p className="mt-2 rounded-lg bg-zinc-50 p-2 text-sm text-zinc-600">備註：{order.note}</p> : null}
-
-      {order.status === "accepted" || order.status === "picked_up" ? (
-        <RoutePanel title={goingToDropoff ? "前往下車點" : "前往上車點"} place={destination} point={point} landmarks={landmarks} />
+      <p className="mt-2 flex items-start gap-2 text-xl font-bold">
+        <MapPin className="mt-1 size-5 shrink-0 text-emerald-600" />
+        {order.pickup}
+      </p>
+      <p className="mt-1 flex items-start gap-2 text-xl font-bold">
+        <Flag className="mt-1 size-5 shrink-0 text-rose-600" />
+        {order.dropoff || "未填下車點"}
+      </p>
+      {tags.length ? (
+        <div className="mt-2 flex flex-wrap gap-1.5">
+          {tags.map((tag) => (
+            <span key={tag} className="rounded-full bg-zinc-100 px-2.5 py-1 text-xs font-semibold text-zinc-700">
+              {tag}
+            </span>
+          ))}
+        </div>
       ) : null}
-
-      <div className="mt-4">
-        {order.status === "pending" ? (
-          <button
-            type="button"
-            disabled={busy || !canWrite || !me}
-            onClick={onAccept}
-            className="btn h-12 w-full bg-amber-400 text-base text-zinc-950"
-          >
-            {busy ? <LoaderCircle className="size-5 animate-spin" /> : <Hand className="size-5" />}
-            {me ? "接單" : "請先選擇司機身分"}
-          </button>
-        ) : order.status === "accepted" ? (
-          <div className="space-y-2">
-            <a href={mapsNavUrl(order.pickup, landmarks)} target="_blank" rel="noreferrer" className="btn h-14 w-full bg-zinc-900 text-base text-white">
-              <Navigation className="size-5" />
-              開啟 Google Maps 導航
-            </a>
-            {order.arrivedAt ? (
-              <p className="rounded-xl bg-emerald-50 px-3 py-2 text-center text-sm font-semibold text-emerald-800">已通知乘客：你已抵達上車點</p>
-            ) : (
-              <button type="button" disabled={busy || !canWrite || !schema?.has.arrived_at} onClick={onArrived} className="btn h-12 w-full bg-amber-400 text-base text-zinc-950">
-                {busy ? <LoaderCircle className="size-5 animate-spin" /> : <MapPin className="size-5" />}
-                我已抵達上車點
-              </button>
-            )}
-            <button type="button" disabled={busy || !canWrite} onClick={onPickup} className="btn h-12 w-full bg-sky-500 text-base text-white">
-              {busy ? <LoaderCircle className="size-5 animate-spin" /> : <UserCheck className="size-5" />}
-              已上車
-            </button>
-          </div>
-        ) : order.status === "picked_up" ? (
-          <div className="space-y-2">
-            {order.dropoff ? (
-              <a href={mapsNavUrl(order.dropoff, landmarks)} target="_blank" rel="noreferrer" className="btn h-14 w-full bg-zinc-900 text-base text-white">
-                <Navigation className="size-5" />
-                導航前往下車點
-              </a>
-            ) : (
-              <p className="rounded-xl bg-zinc-50 p-3 text-sm text-zinc-500">這趟沒有填下車地點。</p>
-            )}
-            <button type="button" disabled={busy || !canWrite} onClick={onComplete} className="btn h-12 w-full bg-emerald-600 text-base text-white">
-              {busy ? <LoaderCircle className="size-5 animate-spin" /> : null}
-              完成行程
-            </button>
-          </div>
-        ) : null}
-      </div>
-    </li>
+      <p className="mt-2 text-sm font-semibold text-zinc-700">
+        {PAYMENT_LABELS[order.paymentType]} · 預估 {formatCurrency(order.estimatedFare)}
+      </p>
+    </div>
   );
 }
 
-function RoutePanel({
-  title,
-  place,
-  point,
-  landmarks,
-}: {
-  title: string;
-  place: string;
-  point: Landmark | null;
-  landmarks: Landmark[];
-}) {
-  if (!place) return null;
+function ActiveTripCard({ order }: { order: Order }) {
   return (
-    <div className="mt-4 overflow-hidden rounded-2xl bg-zinc-50 ring-1 ring-zinc-200">
-      <div className="p-3">
-        <p className="text-sm font-semibold">{title}</p>
-        <p className="mt-1 text-sm text-zinc-700">{place}</p>
-        <p className="mt-1 text-xs text-zinc-500">
-          {point ? `座標 ${point.lat.toFixed(4)}, ${point.lng.toFixed(4)} · ` : ""}
-          由你的目前位置開車前往
-        </p>
-      </div>
-      <iframe title={title} src={mapsEmbedUrl(place, landmarks)} className="h-56 w-full border-0" loading="lazy" referrerPolicy="no-referrer-when-downgrade" />
+    <section className="rounded-3xl bg-white p-4 shadow-sm">
+      {order.isQueued ? <p className="mb-2 text-sm font-semibold text-amber-700">下一趟</p> : null}
+      <TripSummary order={order} />
+      {order.note ? <p className="mt-2 text-sm text-zinc-500">{order.note}</p> : null}
+    </section>
+  );
+}
+
+function EmptyState({ label, onReload }: { label: string; onReload: () => void }) {
+  return (
+    <div className="rounded-2xl border border-dashed border-zinc-300 bg-white p-8 text-center text-sm text-zinc-500">
+      {label}
+      <button type="button" onClick={onReload} className="mx-auto mt-3 flex items-center gap-1 text-zinc-700 underline">
+        <RefreshCw className="size-4" /> 重新整理
+      </button>
     </div>
   );
 }
