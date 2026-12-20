@@ -98,6 +98,7 @@ function BookingView({ fleet, unknownCode, fromLine }: { fleet: Fleet; unknownCo
   const [rideWhen, setRideWhen] = useState<"now" | "later">("now");
   const [scheduleAt, setScheduleAt] = useState(defaultScheduleValue);
   const [priority, setPriority] = useState(false);
+  const [step, setStep] = useState<1 | 2>(1);
   const [locating, setLocating] = useState(false);
   const [locateHint, setLocateHint] = useState<string | null>(null);
   const [tab, setTab] = useState<"book" | "addresses" | "history" | "settings">("book");
@@ -186,8 +187,8 @@ function BookingView({ fleet, unknownCode, fromLine }: { fleet: Fleet; unknownCo
     event.preventDefault();
     setFormError(null);
 
-    if (!pickup.address.trim()) return setFormError("請填寫上車地點。");
-    if (dropoff.address.trim() && pickup.address.trim() === dropoff.address.trim()) return setFormError("上車與下車地點不能相同。");
+    if (!pickup.address.trim() || !dropoff.address.trim()) return setFormError("請先選好上車點與下車點。");
+    if (pickup.address.trim() === dropoff.address.trim()) return setFormError("上車與下車地點不能相同。");
     if (rideWhen === "later") {
       const when = new Date(scheduleAt);
       if (Number.isNaN(when.getTime()) || when.getTime() < Date.now() - 60 * 1000) return setFormError("請選擇現在之後的預約時間。");
@@ -225,6 +226,7 @@ function BookingView({ fleet, unknownCode, fromLine }: { fleet: Fleet; unknownCo
       setPaymentType("cash");
       setRideWhen("now");
       setPriority(false);
+      setStep(1);
       setManualKm(null);
     } catch (err) {
       setFormError(err instanceof Error ? err.message : String(err));
@@ -238,26 +240,27 @@ function BookingView({ fleet, unknownCode, fromLine }: { fleet: Fleet; unknownCo
     setOverrideId(null);
     setCreated(null);
     setNote(profile.defaultNote);
+    setStep(1);
   }
 
   return (
-    <div className="min-h-screen bg-[#f4f1ea] pb-56">
-      <header className="bg-[#1c1915] px-4 pt-5 pb-8 text-white">
+    <div className={`min-h-screen bg-[#f4f1ea] ${tab === "book" && !current ? "pb-36" : "pb-56"}`}>
+      <header className={`bg-[#1c1915] px-4 text-white ${tab === "book" && !current ? "pt-2 pb-2" : "pt-5 pb-8"}`}>
         <div className="mx-auto flex max-w-md items-center gap-3">
-          <span className="grid size-11 place-items-center rounded-2xl" style={{ backgroundColor: fleet.brandColor }}>
-            <CarTaxiFront className="size-6 text-zinc-950" />
+          <span className={`grid place-items-center rounded-2xl ${tab === "book" && !current ? "size-8" : "size-10"}`} style={{ backgroundColor: fleet.brandColor }}>
+            <CarTaxiFront className={`${tab === "book" && !current ? "size-4" : "size-5"} text-zinc-950`} />
           </span>
           <div className="flex-1">
-            <h1 className="text-xl font-bold">{fleet.name}</h1>
-            <p className="text-sm text-zinc-300">{fleet.tagline}</p>
+            <h1 className="text-lg font-bold">{fleet.name}</h1>
+            {tab === "book" && !current ? null : <p className="text-sm text-zinc-300">{fleet.tagline}</p>}
           </div>
         </div>
-        <div className="mx-auto mt-4 max-w-md">
+        <div className={`mx-auto max-w-md ${tab === "book" && !current ? "mt-2" : "mt-3"}`}>
           <RoleSwitch />
         </div>
       </header>
 
-      <main className="mx-auto -mt-5 max-w-md space-y-4 px-4">
+      <main className={`mx-auto max-w-md space-y-3 px-4 ${tab === "book" && !current ? "mt-2" : "-mt-5"}`}>
         {unknownCode ? (
           <ErrorBox message={`找不到車行代碼「${unknownCode}」，已改為 ${fleet.name}。`} />
         ) : null}
@@ -287,6 +290,7 @@ function BookingView({ fleet, unknownCode, fromLine }: { fleet: Fleet; unknownCo
               setPickup(resolvePlace(order.pickup, fleet, addresses));
               setDropoff(resolvePlace(order.dropoff === "未填下車地點" ? "" : order.dropoff, fleet, addresses));
               setManualKm(null);
+              setStep(1);
               setTab("book");
             }}
           />
@@ -313,157 +317,175 @@ function BookingView({ fleet, unknownCode, fromLine }: { fleet: Fleet; unknownCo
             <Loading label="正在讀取你的訂單…" />
           </div>
         ) : (
-          <form onSubmit={handleSubmit} className="space-y-4">
-            <div className="grid grid-cols-2 gap-2 rounded-3xl bg-white p-2 shadow-sm">
-              {(
-                [
-                  ["now", "立即用車"],
-                  ["later", "預約用車"],
-                ] as const
-              ).map(([key, label]) => (
-                <button
-                  key={key}
-                  type="button"
-                  onClick={() => {
-                    setRideWhen(key);
-                    if (key === "later") setScheduleAt((current) => current || defaultScheduleValue());
-                  }}
-                  className={`h-12 rounded-2xl text-base font-bold ${rideWhen === key ? "bg-zinc-900 text-white" : "text-zinc-600"}`}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-            {rideWhen === "later" ? (
-              <section className="space-y-2 rounded-3xl bg-white p-4 shadow-sm">
-                <p className="text-sm font-medium text-zinc-600">預約上車時間</p>
-                <input type="datetime-local" className="input" value={scheduleAt} onChange={(e) => setScheduleAt(e.target.value)} />
-                <p className="text-sm text-zinc-500">預設為 1 小時後，可再調整。預約時間會寫進行程備註。</p>
-              </section>
-            ) : null}
-            <section className="space-y-4 rounded-3xl bg-white p-4 shadow-sm">
-              <PlaceField
-                label="上車地點"
-                tone="pickup"
-                place={pickup}
-                addresses={addresses}
-                landmarks={fleet.landmarks.map((mark) => mark.name)}
-                onChange={(address) => {
-                  setPickup(resolvePlace(address, fleet, addresses));
-                  setManualKm(null);
-                }}
-                onPickSaved={(item) => applyPlace("pickup", { address: item.address, lat: item.lat ?? null, lng: item.lng ?? null })}
-                onPickLandmark={(name) => applyPlace("pickup", resolvePlace(name, fleet, addresses))}
-                onOpenMap={() => setPicker("pickup")}
-                onLocate={locatePickup}
-                locating={locating}
-                locateHint={locateHint}
-              />
-              <PlaceField
-                label="下車地點"
-                tone="dropoff"
-                place={dropoff}
-                addresses={addresses}
-                landmarks={fleet.landmarks.map((mark) => mark.name)}
-                onChange={(address) => {
-                  setDropoff(resolvePlace(address, fleet, addresses));
-                  setManualKm(null);
-                }}
-                onPickSaved={(item) => applyPlace("dropoff", { address: item.address, lat: item.lat ?? null, lng: item.lng ?? null })}
-                onPickLandmark={(name) => applyPlace("dropoff", resolvePlace(name, fleet, addresses))}
-                onOpenMap={() => setPicker("dropoff")}
-              />
-            </section>
-
-            {bothChosen ? (
-              <section className="rounded-3xl bg-zinc-900 p-4 text-white shadow-sm">
-                <p className="text-sm text-amber-200">約 {distanceKm.toFixed(1)} 公里</p>
-                <div className="mt-2">
-                  <MeterFare
-                    tone="dark"
-                    quote={estimate}
-                    amount={quotedFare}
-                    note={
-                      manualKm != null
-                        ? "依你調整的里程試算"
-                        : autoKm != null
-                          ? "依上下車座標自動估算"
-                          : "尚未取得完整座標，先以 3 公里試算，可用 ＋／－ 調整"
-                    }
-                  />
-                  <div className="mt-3 flex items-center justify-center gap-3">
-                    <button type="button" onClick={() => adjustKm(-0.5)} className="grid size-11 place-items-center rounded-full bg-white/10" aria-label="減少里程">
-                      <Minus className="size-4" />
+          <form
+            onSubmit={(event) => {
+              if (step === 1) {
+                event.preventDefault();
+                if (!bothChosen) {
+                  setFormError("請先選好上車點與下車點。");
+                  return;
+                }
+                setFormError(null);
+                setStep(2);
+                return;
+              }
+              void handleSubmit(event);
+            }}
+            className="space-y-2"
+          >
+            {step === 1 ? (
+              <>
+                <div className="grid grid-cols-2 gap-2 rounded-2xl bg-white p-1 shadow-sm">
+                  {(
+                    [
+                      ["now", "立即用車"],
+                      ["later", "預約用車"],
+                    ] as const
+                  ).map(([key, label]) => (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => {
+                        setRideWhen(key);
+                        if (key === "later") setScheduleAt((current) => current || defaultScheduleValue());
+                      }}
+                      className={`h-10 rounded-xl text-sm font-bold ${rideWhen === key ? "bg-zinc-900 text-white" : "text-zinc-600"}`}
+                    >
+                      {label}
                     </button>
-                    <span className="w-20 text-center text-sm">{distanceKm.toFixed(1)} 公里</span>
-                    <button type="button" onClick={() => adjustKm(0.5)} className="grid size-11 place-items-center rounded-full bg-white/10" aria-label="增加里程">
-                      <Plus className="size-4" />
-                    </button>
-                  </div>
+                  ))}
                 </div>
+                {rideWhen === "later" ? (
+                  <input type="datetime-local" className="input h-10" value={scheduleAt} onChange={(e) => setScheduleAt(e.target.value)} aria-label="預約上車時間" />
+                ) : null}
+                <section className="space-y-2 rounded-2xl bg-white p-2.5 shadow-sm">
+                  <PlaceField
+                    compact
+                    label="上車地點"
+                    tone="pickup"
+                    place={pickup}
+                    addresses={addresses}
+                    landmarks={fleet.landmarks.map((mark) => mark.name)}
+                    onChange={(address) => {
+                      setPickup(resolvePlace(address, fleet, addresses));
+                      setManualKm(null);
+                    }}
+                    onPickSaved={(item) => applyPlace("pickup", { address: item.address, lat: item.lat ?? null, lng: item.lng ?? null })}
+                    onPickLandmark={(name) => applyPlace("pickup", resolvePlace(name, fleet, addresses))}
+                    onOpenMap={() => setPicker("pickup")}
+                    onLocate={locatePickup}
+                    locating={locating}
+                    locateHint={locateHint}
+                  />
+                  <PlaceField
+                    compact
+                    label="下車地點"
+                    tone="dropoff"
+                    place={dropoff}
+                    addresses={addresses}
+                    landmarks={fleet.landmarks.map((mark) => mark.name)}
+                    onChange={(address) => {
+                      setDropoff(resolvePlace(address, fleet, addresses));
+                      setManualKm(null);
+                    }}
+                    onPickSaved={(item) => applyPlace("dropoff", { address: item.address, lat: item.lat ?? null, lng: item.lng ?? null })}
+                    onPickLandmark={(name) => applyPlace("dropoff", resolvePlace(name, fleet, addresses))}
+                    onOpenMap={() => setPicker("dropoff")}
+                  />
+                </section>
+
+                {bothChosen ? (
+                  <section className="rounded-2xl bg-zinc-900 px-3 py-2 text-white shadow-sm">
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <p className="text-xs text-amber-200">約 {distanceKm.toFixed(1)} 公里 · {estimate.rateLabel}</p>
+                        <p className="text-lg font-bold text-amber-300">預估 {formatCurrency(estimate.fare)}</p>
+                      </div>
+                      <div className="flex items-center gap-1">
+                        <button type="button" onClick={() => adjustKm(-0.5)} className="grid size-9 place-items-center rounded-full bg-white/10" aria-label="減少里程">
+                          <Minus className="size-4" />
+                        </button>
+                        <span className="w-12 text-center text-sm">{distanceKm.toFixed(1)}</span>
+                        <button type="button" onClick={() => adjustKm(0.5)} className="grid size-9 place-items-center rounded-full bg-white/10" aria-label="增加里程">
+                          <Plus className="size-4" />
+                        </button>
+                      </div>
+                    </div>
+                    <p className="text-[11px] text-zinc-400">預估值僅供參考，實際以跳表金額為準。</p>
+                  </section>
+                ) : (
+                  <p className="rounded-2xl bg-white px-3 py-2 text-sm text-zinc-500 shadow-sm">選好上車點與下車點後，會自動算出距離與預估車資。</p>
+                )}
+              </>
+            ) : (
+              <>
+                <button type="button" onClick={() => setStep(1)} className="h-11 w-full rounded-2xl bg-white text-sm font-semibold text-zinc-800 shadow-sm">
+                  返回修改地址
+                </button>
+                <div className="rounded-2xl bg-zinc-900 px-3 py-3 text-white shadow-sm">
+                  <p className="truncate text-sm font-semibold">
+                    {pickup.address} → {dropoff.address}
+                  </p>
+                  <p className="mt-1 text-xs text-amber-200">
+                    {rideWhen === "later" ? `預約 ${formatScheduleLabel(scheduleAt)} · ` : "立即用車 · "}
+                    約 {distanceKm.toFixed(1)} 公里 · 預估 {formatCurrency(quotedFare)}
+                  </p>
+                </div>
+                <section className="rounded-2xl bg-white p-3 shadow-sm">
+                  <p className="mb-2 text-sm font-medium text-zinc-600">服務需求（可複選）</p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {SERVICE_TAGS.map((tag) => {
+                      const on = needs.includes(tag);
+                      return (
+                        <button
+                          key={tag}
+                          type="button"
+                          onClick={() => setNeeds((current) => (on ? current.filter((item) => item !== tag) : [...current, tag]))}
+                          className={`h-10 rounded-full px-3 text-sm font-semibold ${on ? "bg-zinc-900 text-white" : "bg-zinc-100 text-zinc-700"}`}
+                        >
+                          {tag}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </section>
+                <section className="rounded-2xl bg-white p-3 shadow-sm">
+                  <p className="mb-2 text-sm font-medium text-zinc-600">支付方式</p>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {PAYMENTS.map((item) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => setPaymentType(item.id)}
+                        className={`h-11 rounded-xl px-1 text-xs font-semibold ${paymentType === item.id ? "bg-amber-400 text-zinc-950" : "bg-zinc-100 text-zinc-700"}`}
+                      >
+                        {item.label}
+                      </button>
+                    ))}
+                  </div>
+                </section>
                 <button
                   type="button"
                   onClick={() => setPriority((current) => !current)}
-                  className={`mt-3 flex h-14 w-full items-center justify-between rounded-2xl px-4 text-base font-bold ${priority ? "bg-amber-400 text-zinc-950" : "bg-white/10 text-white"}`}
+                  className={`flex h-12 w-full items-center justify-between rounded-2xl px-4 text-sm font-bold ${priority ? "bg-amber-400 text-zinc-950" : "bg-white text-zinc-800 shadow-sm"}`}
                 >
                   <span>優先叫車（+NT$ 50）</span>
                   <span>{priority ? "已加價" : "未勾選"}</span>
                 </button>
-                {priority ? <p className="mt-2 text-sm text-amber-200">已把 50 元加入預估總金額，備註會標示【優先叫車】。</p> : null}
-              </section>
-            ) : (
-              <p className="rounded-2xl bg-white px-4 py-3 text-sm text-zinc-500 shadow-sm">選好上車點與下車點後，會自動算出距離與預估車資。</p>
+                <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="備註（選填）" className="input" />
+              </>
             )}
-
-            <section className="space-y-3 rounded-3xl bg-white p-4 shadow-sm">
-              <p className="text-sm font-medium text-zinc-600">服務需求（可複選）</p>
-              <div className="flex flex-wrap gap-2">
-                {SERVICE_TAGS.map((tag) => {
-                  const on = needs.includes(tag);
-                  return (
-                    <button
-                      key={tag}
-                      type="button"
-                      onClick={() => setNeeds((current) => (on ? current.filter((item) => item !== tag) : [...current, tag]))}
-                      className={`h-11 rounded-full px-4 text-sm font-semibold ${on ? "bg-zinc-900 text-white" : "bg-zinc-100 text-zinc-700"}`}
-                    >
-                      {tag}
-                    </button>
-                  );
-                })}
-              </div>
-            </section>
-
-            <section className="space-y-3 rounded-3xl bg-white p-4 shadow-sm">
-              <p className="text-sm font-medium text-zinc-600">支付方式</p>
-              <div className="grid gap-2">
-                {PAYMENTS.map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => setPaymentType(item.id)}
-                    className={`h-12 rounded-2xl text-base font-semibold ${paymentType === item.id ? "bg-amber-400 text-zinc-950" : "bg-zinc-100 text-zinc-700"}`}
-                  >
-                    {item.label}
-                  </button>
-                ))}
-              </div>
-            </section>
-
-            <section className="rounded-3xl bg-white p-4 shadow-sm">
-              <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="備註（選填，例如：有行李）" className="input" />
-            </section>
 
             {formError ? <ErrorBox message={formError} /> : null}
 
-            <div className="fixed inset-x-0 bottom-[4.5rem] z-10 border-t border-zinc-200 bg-white/95 px-4 pt-3 pb-3 backdrop-blur">
+            <div className="fixed inset-x-0 bottom-[4.5rem] z-10 border-t border-zinc-200 bg-white/95 px-4 pt-2 pb-2 backdrop-blur">
               <button
                 type="submit"
-                disabled={submitting || bookingClosed}
-                className="mx-auto flex h-14 w-full max-w-md items-center justify-center gap-2 rounded-2xl bg-amber-400 text-lg font-bold text-zinc-950 shadow-lg shadow-amber-500/30 active:scale-[0.99] disabled:opacity-60"
+                disabled={submitting || bookingClosed || (step === 1 && !bothChosen)}
+                className="mx-auto flex h-14 w-full max-w-md items-center justify-center gap-2 rounded-2xl bg-amber-400 text-base font-bold text-zinc-950 shadow-lg shadow-amber-500/30 active:scale-[0.99] disabled:opacity-60"
               >
                 {submitting ? <LoaderCircle className="size-5 animate-spin" /> : <Navigation className="size-5" />}
-                {submitting ? "送出中…" : "立即叫車"}
+                {step === 1 ? (bothChosen ? "下一步：選擇服務與付款" : "請先選好上車點與下車點") : submitting ? "送出中…" : `確認叫車 · ${formatCurrency(quotedFare)}`}
               </button>
             </div>
           </form>
@@ -507,10 +529,10 @@ function BookingView({ fleet, unknownCode, fromLine }: { fleet: Fleet; unknownCo
   );
 }
 
-function Field({ icon, label, children }: { icon: ReactNode; label: string; children: ReactNode }) {
+function Field({ icon, label, children, compact }: { icon: ReactNode; label: string; children: ReactNode; compact?: boolean }) {
   return (
     <label className="block">
-      <span className="mb-1.5 flex items-center gap-1.5 text-sm font-medium text-zinc-600">
+      <span className={`${compact ? "mb-1" : "mb-1.5"} flex items-center gap-1.5 text-sm font-medium text-zinc-600`}>
         <span className="text-zinc-400">{icon}</span>
         {label}
       </span>
@@ -532,6 +554,7 @@ function PlaceField({
   onLocate,
   locating,
   locateHint,
+  compact,
 }: {
   label: string;
   tone: "pickup" | "dropoff";
@@ -545,19 +568,20 @@ function PlaceField({
   onLocate?: () => void;
   locating?: boolean;
   locateHint?: string | null;
+  compact?: boolean;
 }) {
   const dot = tone === "pickup" ? "text-emerald-600" : "text-rose-600";
   return (
     <div>
-      <Field icon={<MapPin className={`size-5 ${dot}`} />} label={label}>
+      <Field compact={compact} icon={<MapPin className={`size-5 ${dot}`} />} label={label}>
         <div className="flex gap-2">
-          <input value={place.address} onChange={(e) => onChange(e.target.value)} placeholder="輸入地址，或用地圖／地標選擇" className="input" />
+          <input value={place.address} onChange={(e) => onChange(e.target.value)} placeholder="輸入地址，或用地圖／地標選擇" className={`input ${compact ? "h-10" : ""}`} />
           {onLocate ? (
             <button
               type="button"
               onClick={onLocate}
               disabled={locating}
-              className="flex h-12 shrink-0 items-center gap-1 rounded-xl bg-emerald-600 px-3 text-sm font-semibold text-white disabled:opacity-60"
+              className={`flex shrink-0 items-center gap-1 rounded-xl bg-emerald-600 px-3 text-sm font-semibold text-white disabled:opacity-60 ${compact ? "h-10" : "h-12"}`}
             >
               {locating ? <LoaderCircle className="size-4 animate-spin" /> : <Crosshair className="size-4" />}
               定位
@@ -565,34 +589,30 @@ function PlaceField({
           ) : null}
         </div>
       </Field>
-      {locateHint ? <p className="mt-2 rounded-2xl bg-amber-50 p-3 text-sm text-amber-950">{locateHint}</p> : null}
-      <button type="button" onClick={onOpenMap} className="mt-2 h-11 w-full rounded-xl bg-sky-50 text-sm font-semibold text-sky-900">
+      {locateHint ? <p className="mt-1 rounded-xl bg-amber-50 px-2 py-1 text-xs text-amber-950">{locateHint}</p> : null}
+      <button type="button" onClick={onOpenMap} className={`mt-1 w-full rounded-xl bg-sky-50 text-sm font-semibold text-sky-900 ${compact ? "h-8" : "h-11"}`}>
         地圖搜尋或點選{label}
       </button>
-      {place.address && !hasPoint(place) ? (
+      {!compact && place.address && !hasPoint(place) ? (
         <p className="mt-2 text-xs text-amber-800">這個地址還沒有座標。可改用地圖選點，或稍後用公里數微調。</p>
       ) : null}
-      {place.lat != null && place.lng != null ? (
+      {!compact && place.lat != null && place.lng != null ? (
         <p className="mt-2 text-xs text-zinc-400">
           座標 {place.lat.toFixed(5)}, {place.lng.toFixed(5)}
         </p>
       ) : null}
-      {addresses.length ? (
-        <div className="mt-2 flex flex-wrap gap-2">
-          {addresses.map((item) => (
-            <button key={`${tone}-${item.id}`} type="button" onClick={() => onPickSaved(item)} className="rounded-full bg-amber-50 px-3 py-2 text-sm text-amber-950">
-              {item.label}
-            </button>
-          ))}
-        </div>
-      ) : null}
-      <div className="mt-2 flex flex-wrap gap-2">
+      <div className={`mt-1 flex gap-1.5 ${compact ? "overflow-x-auto pb-0.5" : "flex-wrap"}`}>
+        {addresses.map((item) => (
+          <button key={`${tone}-${item.id}`} type="button" onClick={() => onPickSaved(item)} className={`shrink-0 rounded-full bg-amber-50 text-amber-950 ${compact ? "px-2.5 py-1 text-xs" : "px-3 py-1.5 text-sm"}`}>
+            {item.label}
+          </button>
+        ))}
         {landmarks.map((mark) => (
           <button
             key={mark}
             type="button"
             onClick={() => onPickLandmark(mark)}
-            className={`shrink-0 rounded-full px-3 py-2 text-sm ring-1 transition ${
+            className={`shrink-0 rounded-full ring-1 transition ${compact ? "px-2.5 py-1 text-xs" : "px-3 py-1.5 text-sm"} ${
               place.address === mark ? "bg-zinc-900 text-white ring-zinc-900" : "bg-zinc-50 text-zinc-700 ring-zinc-200 active:bg-zinc-100"
             }`}
           >
