@@ -4,6 +4,7 @@ import { useEffect, useState, useSyncExternalStore, type FormEvent, type ReactNo
 import {
   CarTaxiFront,
   Check,
+  Copy,
   Crosshair,
   LoaderCircle,
   MapPin,
@@ -33,6 +34,23 @@ const DEFAULT_KM = 3;
 const lastOrderKey = (fleet: Fleet) => `taxi:last-order:${fleet.code}`;
 const emptyPlace: GeoPlace = { address: "", lat: null, lng: null };
 const SERVICE_TAGS = ["大件行李", "寵物友善", "無障礙", "嬰兒推車", "安靜不聊天", "需要收據"] as const;
+const PRIORITY_FEE = 50;
+
+function localDateTimeValue(date: Date) {
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+function defaultScheduleValue() {
+  return localDateTimeValue(new Date(Date.now() + 60 * 60 * 1000));
+}
+
+function formatScheduleLabel(value: string) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  const pad = (item: number) => String(item).padStart(2, "0");
+  return `${date.getMonth() + 1}/${date.getDate()} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
 const PAYMENTS: { id: PaymentType; label: string }[] = [
   { id: "cash", label: "現金" },
   { id: "senior_card", label: "敬老愛心卡" },
@@ -77,6 +95,9 @@ function BookingView({ fleet, unknownCode, fromLine }: { fleet: Fleet; unknownCo
   const [note, setNote] = useState("");
   const [needs, setNeeds] = useState<string[]>([]);
   const [paymentType, setPaymentType] = useState<PaymentType>("cash");
+  const [rideWhen, setRideWhen] = useState<"now" | "later">("now");
+  const [scheduleAt, setScheduleAt] = useState(defaultScheduleValue);
+  const [priority, setPriority] = useState(false);
   const [locating, setLocating] = useState(false);
   const [locateHint, setLocateHint] = useState<string | null>(null);
   const [tab, setTab] = useState<"book" | "addresses" | "history" | "settings">("book");
@@ -100,6 +121,7 @@ function BookingView({ fleet, unknownCode, fromLine }: { fleet: Fleet; unknownCo
   const autoKm = hasPoint(pickup) && hasPoint(dropoff) && pickup.address !== dropoff.address ? pointDistanceKm(pickup, dropoff) : null;
   const distanceKm = manualKm ?? autoKm ?? DEFAULT_KM;
   const estimate = quoteTrip(fleet.fare, distanceKm, pricedAt);
+  const quotedFare = estimate.fare + (priority ? PRIORITY_FEE : 0);
 
   useEffect(() => {
     if (!line.ready) return;
@@ -166,6 +188,10 @@ function BookingView({ fleet, unknownCode, fromLine }: { fleet: Fleet; unknownCo
 
     if (!pickup.address.trim()) return setFormError("請填寫上車地點。");
     if (dropoff.address.trim() && pickup.address.trim() === dropoff.address.trim()) return setFormError("上車與下車地點不能相同。");
+    if (rideWhen === "later") {
+      const when = new Date(scheduleAt);
+      if (Number.isNaN(when.getTime()) || when.getTime() < Date.now() - 60 * 1000) return setFormError("請選擇現在之後的預約時間。");
+    }
     if (!schema) return setFormError(schemaError ?? "正在連線資料庫，請稍候再送出。");
 
     setSubmitting(true);
@@ -173,9 +199,12 @@ function BookingView({ fleet, unknownCode, fromLine }: { fleet: Fleet; unknownCo
       const order = await createOrder(fleet, schema, {
         pickup: pickup.address.trim(),
         dropoff: dropoff.address.trim(),
-        estimatedFare: estimate.fare,
+        estimatedFare: quotedFare,
         distanceKm,
-        note: mergeOrderNote(needs, note),
+        note: mergeOrderNote(
+          [...(rideWhen === "later" ? [`預約用車 ${formatScheduleLabel(scheduleAt)}`] : []), ...(priority ? ["【優先叫車】"] : []), ...needs],
+          note,
+        ),
         paymentType,
         source: viaLine ? "LINE 叫車" : "線上叫車",
         customerName: profile.displayName || line.profile?.displayName,
@@ -194,6 +223,8 @@ function BookingView({ fleet, unknownCode, fromLine }: { fleet: Fleet; unknownCo
       setNote(profile.defaultNote);
       setNeeds([]);
       setPaymentType("cash");
+      setRideWhen("now");
+      setPriority(false);
       setManualKm(null);
     } catch (err) {
       setFormError(err instanceof Error ? err.message : String(err));
@@ -283,6 +314,33 @@ function BookingView({ fleet, unknownCode, fromLine }: { fleet: Fleet; unknownCo
           </div>
         ) : (
           <form onSubmit={handleSubmit} className="space-y-4">
+            <div className="grid grid-cols-2 gap-2 rounded-3xl bg-white p-2 shadow-sm">
+              {(
+                [
+                  ["now", "立即用車"],
+                  ["later", "預約用車"],
+                ] as const
+              ).map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => {
+                    setRideWhen(key);
+                    if (key === "later") setScheduleAt((current) => current || defaultScheduleValue());
+                  }}
+                  className={`h-12 rounded-2xl text-base font-bold ${rideWhen === key ? "bg-zinc-900 text-white" : "text-zinc-600"}`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            {rideWhen === "later" ? (
+              <section className="space-y-2 rounded-3xl bg-white p-4 shadow-sm">
+                <p className="text-sm font-medium text-zinc-600">預約上車時間</p>
+                <input type="datetime-local" className="input" value={scheduleAt} onChange={(e) => setScheduleAt(e.target.value)} />
+                <p className="text-sm text-zinc-500">預設為 1 小時後，可再調整。預約時間會寫進行程備註。</p>
+              </section>
+            ) : null}
             <section className="space-y-4 rounded-3xl bg-white p-4 shadow-sm">
               <PlaceField
                 label="上車地點"
@@ -324,7 +382,7 @@ function BookingView({ fleet, unknownCode, fromLine }: { fleet: Fleet; unknownCo
                   <MeterFare
                     tone="dark"
                     quote={estimate}
-                    amount={estimate.fare}
+                    amount={quotedFare}
                     note={
                       manualKm != null
                         ? "依你調整的里程試算"
@@ -343,6 +401,15 @@ function BookingView({ fleet, unknownCode, fromLine }: { fleet: Fleet; unknownCo
                     </button>
                   </div>
                 </div>
+                <button
+                  type="button"
+                  onClick={() => setPriority((current) => !current)}
+                  className={`mt-3 flex h-14 w-full items-center justify-between rounded-2xl px-4 text-base font-bold ${priority ? "bg-amber-400 text-zinc-950" : "bg-white/10 text-white"}`}
+                >
+                  <span>優先叫車（+NT$ 50）</span>
+                  <span>{priority ? "已加價" : "未勾選"}</span>
+                </button>
+                {priority ? <p className="mt-2 text-sm text-amber-200">已把 50 元加入預估總金額，備註會標示【優先叫車】。</p> : null}
               </section>
             ) : (
               <p className="rounded-2xl bg-white px-4 py-3 text-sm text-zinc-500 shadow-sm">選好上車點與下車點後，會自動算出距離與預估車資。</p>
@@ -552,6 +619,20 @@ const STEPS: { status: OrderStatus; label: string }[] = [
   { status: "completed", label: "行程完成" },
 ];
 
+function tripShareText(order: Order, driverName: string, plate: string) {
+  return [
+    "仟合計程車行程",
+    `上車：${order.pickup}`,
+    order.dropoff ? `下車：${order.dropoff}` : "",
+    driverName ? `司機：${driverName}` : "司機：尚未派車",
+    plate ? `車牌：${plate}` : "",
+    order.etaMinutes ? `預計抵達：${order.etaMinutes} 分鐘` : "",
+    order.note ? `備註：${order.note}` : "",
+  ]
+    .filter(Boolean)
+    .join("\n");
+}
+
 function TrackingCard({ order, fleet, onNew }: { order: Order; fleet: Fleet; onNew: () => void }) {
   const currentIndex = STEPS.findIndex((step) => step.status === order.status);
   const driver = matchDriver(fleet, order.driverName);
@@ -559,6 +640,23 @@ function TrackingCard({ order, fleet, onNew }: { order: Order; fleet: Fleet; onN
   const showDriver = driver && order.status !== "pending" && order.status !== "cancelled";
   const line = lineHref(driver?.lineId);
   const quote = order.distanceKm != null ? quoteTrip(fleet.fare, order.distanceKm, new Date(order.createdAt)) : null;
+  const [copied, setCopied] = useState(false);
+  const contactHref = driver?.phone ? `tel:${driver.phone}` : line;
+
+  async function copyTrip() {
+    const text = tripShareText(order, driver?.name ?? "", driver?.plate ?? "");
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      const area = document.createElement("textarea");
+      area.value = text;
+      document.body.appendChild(area);
+      area.select();
+      document.execCommand("copy");
+      area.remove();
+    }
+    setCopied(true);
+  }
 
   return (
     <section className="space-y-4 rounded-3xl bg-white p-5 shadow-sm">
@@ -594,29 +692,35 @@ function TrackingCard({ order, fleet, onNew }: { order: Order; fleet: Fleet; onN
         </ol>
       )}
 
-      {order.status === "accepted" && order.etaMinutes ? (
-        <p className="rounded-2xl bg-amber-50 p-3 text-sm font-semibold text-amber-950">司機預計 {order.etaMinutes} 分鐘後到達</p>
-      ) : null}
-
       {showDriver ? (
-        <div className="space-y-3 rounded-2xl bg-sky-50 p-4 text-sm text-sky-950">
-          <p className="text-base font-semibold">{driver.name}</p>
-          <p>車牌 {driver.plate || "未填"}</p>
-          <p>車輛 {driver.vehicle || "未填車型／顏色"}</p>
-          {driver.phone ? (
-            <a href={`tel:${driver.phone}`} className="flex h-11 items-center justify-center gap-2 rounded-xl bg-sky-600 font-semibold text-white">
-              <Phone className="size-4" />
-              撥打 {driver.phone}
+        <div className="space-y-3 rounded-3xl bg-zinc-950 p-5 text-white">
+          <p className="text-sm text-amber-200">司機資訊</p>
+          <p className="text-3xl font-bold leading-tight">{driver.name}</p>
+          <p className="text-2xl font-bold tracking-wide text-amber-300">{driver.plate || "車牌未填"}</p>
+          <p className="text-sm text-zinc-300">車輛 {driver.vehicle || "未填車型／顏色"}</p>
+          {order.status === "accepted" ? (
+            <p className="rounded-2xl bg-amber-400 px-4 py-3 text-lg font-bold text-zinc-950">
+              {order.etaMinutes ? `預計 ${order.etaMinutes} 分鐘後到達` : "已接單，抵達時間待司機回報"}
+            </p>
+          ) : null}
+          {contactHref ? (
+            <a href={contactHref} className="flex h-14 items-center justify-center gap-2 rounded-2xl bg-sky-500 text-lg font-bold text-white">
+              <Phone className="size-5" />
+              聯絡司機
             </a>
           ) : (
-            <p className="text-sky-800">司機尚未留下電話</p>
+            <p className="rounded-2xl bg-white/10 px-4 py-3 text-sm">司機尚未留下電話或 LINE</p>
           )}
-          {line ? (
-            <a href={line} target="_blank" rel="noreferrer" className="flex h-11 items-center justify-center gap-2 rounded-xl bg-[#06c755] font-semibold text-white">
+          {line && driver.phone ? (
+            <a href={line} target="_blank" rel="noreferrer" className="flex h-12 items-center justify-center gap-2 rounded-2xl bg-[#06c755] font-semibold text-white">
               <MessageCircle className="size-4" />
               用 LINE 聯絡
             </a>
           ) : null}
+          <button type="button" onClick={() => void copyTrip()} className="flex h-14 w-full items-center justify-center gap-2 rounded-2xl bg-white text-lg font-bold text-zinc-950">
+            <Copy className="size-5" />
+            {copied ? "已複製，可貼到 LINE" : "複製行程資訊"}
+          </button>
         </div>
       ) : null}
 
@@ -627,7 +731,7 @@ function TrackingCard({ order, fleet, onNew }: { order: Order; fleet: Fleet; onN
         </div>
       ) : (
         <div className="rounded-2xl bg-zinc-50 p-3">
-          <MeterFare quote={quote} rateLabel={fareRate(fleet.fare, new Date(order.createdAt)).rateLabel} amount={quote?.fare ?? order.estimatedFare} />
+          <MeterFare quote={quote} rateLabel={fareRate(fleet.fare, new Date(order.createdAt)).rateLabel} amount={order.estimatedFare ?? quote?.fare ?? null} />
         </div>
       )}
 
