@@ -125,6 +125,13 @@ alter table public.orders add column if not exists eta_minutes integer;
 alter table public.orders add column if not exists is_queued boolean not null default false;
 alter table public.orders add column if not exists fare_type text;
 
+-- 司機即時位置、抵達上車點、乘客取消原因
+alter table public.orders add column if not exists driver_lat double precision;
+alter table public.orders add column if not exists driver_lng double precision;
+alter table public.orders add column if not exists driver_location_updated_at timestamptz;
+alter table public.orders add column if not exists arrived_at timestamptz;
+alter table public.orders add column if not exists cancel_reason text;
+
 create table if not exists public.passenger_profiles (
   tenant_id text not null default 'qianhe',
   passenger_key text not null,

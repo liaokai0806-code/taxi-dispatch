@@ -15,16 +15,17 @@ import {
   Plus,
 } from "lucide-react";
 import type { PaymentType } from "@/lib/orders";
+import { DriverTrackMap } from "@/components/driver-track-map";
 import { MeterFare } from "@/components/meter-fare";
 import { hydratePassenger, PassengerAddresses, PassengerHistory, PassengerSettings } from "@/components/passenger-panel";
 import { PlacePicker } from "@/components/place-picker";
 import { RoleSwitch } from "@/components/role-switch";
 import { ErrorBox, Loading, StatusBadge } from "@/components/ui";
 import { fareRate, pointDistanceKm, quoteTrip } from "@/src/lib/fare";
-import { DEFAULT_FLEET_CODE, lineHref, matchDriver, type Fleet } from "@/lib/fleets";
+import { DEFAULT_FLEET_CODE, lineHref, matchDriver, placePoint, type Fleet } from "@/lib/fleets";
 import { formatCurrency, formatTime } from "@/lib/format";
-import { hasPoint, reversePlace, type GeoPlace } from "@/lib/geo";
-import { createOrder, fleetCanUseData, type Order, type OrderStatus } from "@/lib/orders";
+import { hasPoint, reversePlace, searchPlaces, type GeoPlace } from "@/lib/geo";
+import { createOrder, fleetCanUseData, updateOrder, type Order, type OrderStatus, type OrdersSchema } from "@/lib/orders";
 import { useFleet } from "@/lib/use-fleet";
 import { useLineUser } from "@/lib/use-line";
 import { passengerKey, rememberOrder, type PassengerProfile, type SavedAddress } from "@/lib/passenger";
@@ -32,6 +33,8 @@ import { useSchema, useTrackedOrder } from "@/lib/use-orders";
 
 const DEFAULT_KM = 3;
 const lastOrderKey = (fleet: Fleet) => `taxi:last-order:${fleet.code}`;
+const pickupPointKey = (id: string | number) => `taxi:pickup-point:${id}`;
+const CANCEL_REASONS = ["行程變更", "等太久", "輸入錯誤"] as const;
 const emptyPlace: GeoPlace = { address: "", lat: null, lng: null };
 const SERVICE_TAGS = ["大件行李", "寵物友善", "無障礙", "嬰兒推車", "安靜不聊天", "需要收據"] as const;
 const PRIORITY_FEE = 50;
@@ -217,6 +220,9 @@ function BookingView({ fleet, unknownCode, fromLine }: { fleet: Fleet; unknownCo
       });
       rememberOrder(fleet.code, String(order.id));
       window.localStorage.setItem(lastOrderKey(fleet), String(order.id));
+      if (hasPoint(pickup)) {
+        window.localStorage.setItem(pickupPointKey(order.id), JSON.stringify({ lat: pickup.lat, lng: pickup.lng }));
+      }
       setCreated(order);
       setOverrideId(String(order.id));
       setPickup(emptyPlace);
@@ -307,7 +313,7 @@ function BookingView({ fleet, unknownCode, fromLine }: { fleet: Fleet; unknownCo
             }}
           />
         ) : current ? (
-          <TrackingCard order={current} fleet={fleet} onNew={startNewBooking} />
+          <TrackingCard order={current} fleet={fleet} schema={schema} addresses={addresses} onNew={startNewBooking} />
         ) : !line.ready ? (
           <div className="rounded-3xl bg-white shadow-sm">
             <Loading label="正在連接 LINE…" />
@@ -632,6 +638,22 @@ function orderStatusHint(status: OrderStatus) {
   return "這張訂單已取消，如仍需用車請重新叫車。";
 }
 
+function readCachedPickup(id: string | number) {
+  try {
+    const raw = window.localStorage.getItem(pickupPointKey(id));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { lat?: number; lng?: number };
+    if (typeof parsed.lat === "number" && typeof parsed.lng === "number") return { lat: parsed.lat, lng: parsed.lng };
+  } catch {
+    // ignore broken cache
+  }
+  return null;
+}
+
+function etaMinutesFromKm(km: number) {
+  return Math.max(1, Math.round((km / 25) * 60));
+}
+
 const STEPS: { status: OrderStatus; label: string }[] = [
   { status: "pending", label: "已送出，等待司機接單" },
   { status: "accepted", label: "司機已接單，正在前往" },
@@ -653,7 +675,19 @@ function tripShareText(order: Order, driverName: string, plate: string) {
     .join("\n");
 }
 
-function TrackingCard({ order, fleet, onNew }: { order: Order; fleet: Fleet; onNew: () => void }) {
+function TrackingCard({
+  order,
+  fleet,
+  schema,
+  addresses,
+  onNew,
+}: {
+  order: Order;
+  fleet: Fleet;
+  schema: OrdersSchema | null;
+  addresses: SavedAddress[];
+  onNew: () => void;
+}) {
   const currentIndex = STEPS.findIndex((step) => step.status === order.status);
   const driver = matchDriver(fleet, order.driverName);
   const done = order.status === "completed" || order.status === "cancelled";
@@ -661,7 +695,63 @@ function TrackingCard({ order, fleet, onNew }: { order: Order; fleet: Fleet; onN
   const line = lineHref(driver?.lineId);
   const quote = order.distanceKm != null ? quoteTrip(fleet.fare, order.distanceKm, new Date(order.createdAt)) : null;
   const [copied, setCopied] = useState(false);
+  const [cancelOpen, setCancelOpen] = useState(false);
+  const [cancelReason, setCancelReason] = useState<(typeof CANCEL_REASONS)[number]>("行程變更");
+  const [cancelBusy, setCancelBusy] = useState(false);
+  const [cancelError, setCancelError] = useState<string | null>(null);
+  const [pickupPoint, setPickupPoint] = useState<{ lat: number; lng: number } | null>(null);
   const contactHref = driver?.phone ? `tel:${driver.phone}` : line;
+  const canCancel = order.status === "pending" || order.status === "accepted";
+  const showLiveMap = order.status === "accepted" || order.status === "picked_up";
+  const driverPoint = order.driverLat != null && order.driverLng != null ? { lat: order.driverLat, lng: order.driverLng } : null;
+  const driverKm = pickupPoint && driverPoint ? pointDistanceKm(driverPoint, pickupPoint) : null;
+  const liveEta = driverKm != null ? etaMinutesFromKm(driverKm) : order.etaMinutes;
+
+  useEffect(() => {
+    const cached = readCachedPickup(order.id);
+    if (cached) {
+      setPickupPoint(cached);
+      return;
+    }
+    const landmark = placePoint(order.pickup, fleet.landmarks);
+    if (landmark) {
+      setPickupPoint({ lat: landmark.lat, lng: landmark.lng });
+      return;
+    }
+    const saved = addresses.find((item) => item.address === order.pickup || item.label === order.pickup);
+    if (saved?.lat != null && saved.lng != null) {
+      setPickupPoint({ lat: saved.lat, lng: saved.lng });
+      return;
+    }
+    let active = true;
+    void searchPlaces(order.pickup)
+      .then((hits) => {
+        if (active && hits[0]) setPickupPoint({ lat: hits[0].lat, lng: hits[0].lng });
+      })
+      .catch(() => {
+        if (active) setPickupPoint(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [order.id, order.pickup, fleet.landmarks, addresses]);
+
+  async function confirmCancel() {
+    if (!schema) {
+      setCancelError("正在連線資料庫，請稍候再取消。");
+      return;
+    }
+    setCancelBusy(true);
+    setCancelError(null);
+    try {
+      await updateOrder(order, schema, { status: "cancelled", cancelReason });
+      setCancelOpen(false);
+    } catch (err) {
+      setCancelError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setCancelBusy(false);
+    }
+  }
 
   async function copyTrip() {
     const text = tripShareText(order, driver?.name ?? "", driver?.plate ?? "");
@@ -692,6 +782,35 @@ function TrackingCard({ order, fleet, onNew }: { order: Order; fleet: Fleet; onN
       <p className={`rounded-2xl p-3 text-sm ${order.status === "accepted" ? "bg-sky-50 font-medium text-sky-950" : "bg-amber-50 text-amber-950"}`}>
         {orderStatusHint(order.status)}
       </p>
+      {order.status === "cancelled" && order.cancelReason ? (
+        <p className="text-sm text-zinc-500">取消原因：{order.cancelReason}</p>
+      ) : null}
+
+      {order.status === "accepted" && order.arrivedAt ? (
+        <p className="rounded-2xl bg-emerald-500 px-4 py-3 text-center text-base font-bold text-white">司機已抵達上車點，請準備上車</p>
+      ) : null}
+
+      {showLiveMap ? (
+        <div className="space-y-2">
+          <DriverTrackMap
+            pickupLat={pickupPoint?.lat ?? null}
+            pickupLng={pickupPoint?.lng ?? null}
+            driverLat={order.driverLat}
+            driverLng={order.driverLng}
+          />
+          <p className="text-xs text-zinc-500">綠點是上車點，小車是司機目前位置。位置約每 5 秒更新。</p>
+          {order.status === "accepted" && !order.arrivedAt ? (
+            <p className="rounded-2xl bg-sky-50 px-3 py-2 text-sm font-semibold text-sky-950">
+              {driverKm != null
+                ? `司機距離您約 ${driverKm.toFixed(1)} 公里 · 預計 ${liveEta} 分鐘後到達`
+                : schema && (!schema.has.driver_lat || !schema.has.driver_lng)
+                  ? "資料庫尚未擴充司機位置欄位，暫時無法顯示即時距離。"
+                  : "正在取得司機位置…"}
+            </p>
+          ) : null}
+        </div>
+      ) : null}
+
       {order.status === "cancelled" ? null : (
         <ol className="space-y-3">
           {STEPS.map((step, index) => {
@@ -720,7 +839,11 @@ function TrackingCard({ order, fleet, onNew }: { order: Order; fleet: Fleet; onN
           <p className="text-sm text-zinc-300">車輛 {driver.vehicle || "未填車型／顏色"}</p>
           {order.status === "accepted" ? (
             <p className="rounded-2xl bg-amber-400 px-4 py-3 text-lg font-bold text-zinc-950">
-              {order.etaMinutes ? `預計 ${order.etaMinutes} 分鐘後到達` : "已接單，抵達時間待司機回報"}
+              {order.arrivedAt
+                ? "司機已抵達上車點"
+                : liveEta
+                  ? `預計 ${liveEta} 分鐘後到達`
+                  : "已接單，抵達時間待司機回報"}
             </p>
           ) : null}
           {contactHref ? (
@@ -756,6 +879,39 @@ function TrackingCard({ order, fleet, onNew }: { order: Order; fleet: Fleet; onN
       )}
 
       {!done ? <p className="text-center text-xs text-zinc-400">狀態會自動更新，不用重新整理</p> : null}
+
+      {canCancel ? (
+        cancelOpen ? (
+          <div className="space-y-2 rounded-2xl bg-zinc-50 p-3">
+            <p className="text-sm font-semibold">請選擇取消原因</p>
+            <div className="grid grid-cols-3 gap-1.5">
+              {CANCEL_REASONS.map((reason) => (
+                <button
+                  key={reason}
+                  type="button"
+                  onClick={() => setCancelReason(reason)}
+                  className={`h-11 rounded-xl text-sm font-semibold ${cancelReason === reason ? "bg-zinc-900 text-white" : "bg-white text-zinc-700 ring-1 ring-zinc-200"}`}
+                >
+                  {reason}
+                </button>
+              ))}
+            </div>
+            {cancelError ? <ErrorBox message={cancelError} /> : null}
+            <div className="grid grid-cols-2 gap-2">
+              <button type="button" onClick={() => setCancelOpen(false)} className="h-12 rounded-2xl bg-white font-semibold text-zinc-700 ring-1 ring-zinc-200">
+                返回
+              </button>
+              <button type="button" disabled={cancelBusy} onClick={() => void confirmCancel()} className="h-12 rounded-2xl bg-rose-600 font-semibold text-white disabled:opacity-60">
+                {cancelBusy ? "取消中…" : "確認取消"}
+              </button>
+            </div>
+          </div>
+        ) : (
+          <button type="button" onClick={() => setCancelOpen(true)} className="h-12 w-full rounded-2xl bg-white font-semibold text-rose-700 ring-1 ring-rose-200">
+            取消叫車
+          </button>
+        )
+      ) : null}
 
       <button type="button" onClick={onNew} className="h-12 w-full rounded-2xl bg-zinc-900 font-semibold text-white">
         {done ? "再叫一台車" : "叫另一台車"}

@@ -41,6 +41,11 @@ const COLUMN_PURPOSE: Partial<Record<OptionalColumn, string>> = {
   fare: "實收車資",
   payment_type: "敬老愛心卡拆帳",
   subsidy_amount: "補貼金額",
+  driver_lat: "司機即時緯度",
+  driver_lng: "司機即時經度",
+  driver_location_updated_at: "司機位置更新時間",
+  arrived_at: "司機抵達上車點時間",
+  cancel_reason: "取消原因",
 };
 
 export function SchemaNotice({ schema, need }: { schema: OrdersSchema | null; need: OptionalColumn[] }) {

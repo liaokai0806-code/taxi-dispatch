@@ -110,7 +110,7 @@ export function useTrackedOrder(id: string | number | null) {
       }
     };
     const initial = setTimeout(() => void load(), 0);
-    const timer = setInterval(() => void load(), 8000);
+    const timer = setInterval(() => void load(), 5000);
     const unsubscribe = subscribeOrders(`order-${id}`, `id=eq.${id}`, () => void load(), () => {});
     return () => {
       active = false;

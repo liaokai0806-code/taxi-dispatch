@@ -31,6 +31,11 @@ export interface Order {
   acceptedAt: string | null;
   pickedUpAt: string | null;
   completedAt: string | null;
+  driverLat: number | null;
+  driverLng: number | null;
+  driverLocationUpdatedAt: string | null;
+  arrivedAt: string | null;
+  cancelReason: string;
 }
 
 export const STATUS_LABELS: Record<OrderStatus, string> = {
@@ -68,6 +73,11 @@ export const OPTIONAL_COLUMNS = [
   "accepted_at",
   "picked_up_at",
   "completed_at",
+  "driver_lat",
+  "driver_lng",
+  "driver_location_updated_at",
+  "arrived_at",
+  "cancel_reason",
 ] as const;
 
 /** Values the existing /report page already reads, so both UIs stay in sync. */
@@ -198,6 +208,11 @@ export function normalizeOrder(row: Record<string, unknown>, schema: OrdersSchem
     acceptedAt: row.accepted_at ? toText(row.accepted_at) : null,
     pickedUpAt: row.picked_up_at ? toText(row.picked_up_at) : null,
     completedAt: row.completed_at ? toText(row.completed_at) : null,
+    driverLat: toNumber(row.driver_lat),
+    driverLng: toNumber(row.driver_lng),
+    driverLocationUpdatedAt: row.driver_location_updated_at ? toText(row.driver_location_updated_at) : null,
+    arrivedAt: row.arrived_at ? toText(row.arrived_at) : null,
+    cancelReason: toText(row.cancel_reason),
   };
 }
 
@@ -297,6 +312,8 @@ export interface OrderPatch {
   subsidyAmount?: number;
   etaMinutes?: number;
   isQueued?: boolean;
+  arrivedAt?: string | null;
+  cancelReason?: string;
 }
 
 const STATUS_TIMESTAMP: Partial<Record<OrderStatus, OptionalColumn>> = {
@@ -326,6 +343,8 @@ export async function updateOrder(order: Order, schema: OrdersSchema, patch: Ord
   if (patch.subsidyAmount !== undefined && schema.has.subsidy_amount) row.subsidy_amount = patch.subsidyAmount;
   if (patch.etaMinutes !== undefined && schema.has.eta_minutes) row.eta_minutes = patch.etaMinutes;
   if (patch.isQueued !== undefined && schema.has.is_queued) row.is_queued = patch.isQueued;
+  if (patch.arrivedAt !== undefined && schema.has.arrived_at) row.arrived_at = patch.arrivedAt;
+  if (patch.cancelReason !== undefined && schema.has.cancel_reason) row.cancel_reason = patch.cancelReason;
 
   let query = getSupabase().from("orders").update(row).eq("id", order.id);
   query = order.rawStatus == null ? query.is("status", null) : query.eq("status", order.rawStatus as string);
@@ -336,6 +355,24 @@ export async function updateOrder(order: Order, schema: OrdersSchema, patch: Ord
     throw new Error("更新沒有生效：這張單可能已被其他人處理，或資料表尚未開放更新權限（UPDATE）。");
   }
   return normalizeOrder(data[0], schema);
+}
+
+/** Writes the driver's live coordinates without changing order status. */
+export async function updateDriverLocation(orderId: string | number, schema: OrdersSchema, lat: number, lng: number) {
+  if (!schema.has.driver_lat || !schema.has.driver_lng || !schema.has.driver_location_updated_at) {
+    throw new SchemaError("driver_lat", "orders 尚未有司機位置欄位。請先執行 supabase_schema.sql。");
+  }
+
+  const { error } = await getSupabase()
+    .from("orders")
+    .update({
+      driver_lat: lat,
+      driver_lng: lng,
+      driver_location_updated_at: new Date().toISOString(),
+    })
+    .eq("id", orderId)
+    .eq("status", STATUS_DB_VALUE.accepted);
+  if (error) throw new Error(`更新司機位置失敗：${error.message}`);
 }
 
 export function subscribeOrders(channelName: string, filter: string | undefined, onChange: () => void, onStatus: (status: string) => void) {

@@ -8,7 +8,7 @@ import { ErrorBox, Loading, RealtimeIndicator, SchemaNotice, StatusBadge } from 
 import { isActiveDriver, mapsEmbedUrl, mapsNavUrl, placePoint, matchDriver, packDriver, type DriverProfile, type Fleet, type Landmark } from "@/lib/fleets";
 import { fareRate, quoteTrip } from "@/src/lib/fare";
 import { formatTime, minutesSince, taipeiDayRange } from "@/lib/format";
-import { updateOrder, type Order, type OrdersSchema } from "@/lib/orders";
+import { updateDriverLocation, updateOrder, type Order, type OrdersSchema } from "@/lib/orders";
 import { useDrivers } from "@/lib/use-drivers";
 import { useFleet } from "@/lib/use-fleet";
 import { useLiveOrders, useNow } from "@/lib/use-orders";
@@ -69,6 +69,7 @@ function DriverView({ fleet, unknownCode }: { fleet: Fleet; unknownCode: string 
   const [skipped, setSkipped] = useState<string[]>([]);
   const [etaOrder, setEtaOrder] = useState<Order | null>(null);
   const [seconds, setSeconds] = useState(20);
+  const [locateHint, setLocateHint] = useState<string | null>(null);
 
   const pending = orders.filter((order) => order.status === "pending");
   const isMine = (order: Order) => !schema?.has.driver_info || matchDriver({ ...fleet, drivers }, order.driverName)?.name === me?.name;
@@ -78,6 +79,7 @@ function DriverView({ fleet, unknownCode }: { fleet: Fleet; unknownCode: string 
   const carrying = mine.some((order) => order.status === "picked_up" && !order.isQueued);
   const hasCurrent = mine.some((order) => !order.isQueued);
   const hasQueued = mine.some((order) => order.isQueued);
+  const assignedIds = mine.filter((order) => order.status === "accepted").map((order) => String(order.id)).join(",");
   const offer =
     me && !etaOrder
       ? pending.find((order) => !skipped.includes(String(order.id)) && (!hasCurrent || (carrying && queueOn && !hasQueued))) ?? null
@@ -93,6 +95,58 @@ function DriverView({ fleet, unknownCode }: { fleet: Fleet; unknownCode: string 
   useEffect(() => {
     setQueueOn(window.localStorage.getItem(`taxi:queue:${fleet.code}`) === "1");
   }, [fleet.code]);
+
+  useEffect(() => {
+    if (!schema || !assignedIds) {
+      setLocateHint(null);
+      return;
+    }
+    if (!schema.has.driver_lat || !schema.has.driver_lng || !schema.has.driver_location_updated_at) {
+      setLocateHint("資料庫尚未有司機位置欄位，乘客暫時看不到你的即時位置。");
+      return;
+    }
+    if (!navigator.geolocation) {
+      setLocateHint("這支手機無法定位，乘客暫時看不到你的即時位置。");
+      return;
+    }
+
+    const ids = assignedIds.split(",");
+    let lastSent = 0;
+    const publish = (lat: number, lng: number) => {
+      const now = Date.now();
+      if (now - lastSent < 4500) return;
+      lastSent = now;
+      void Promise.all(ids.map((id) => updateDriverLocation(id, schema, lat, lng))).catch(() => {
+        setLocateHint("位置已取得，但寫入訂單失敗。請確認資料庫已擴充司機位置欄位。");
+      });
+    };
+    const onError = (error: GeolocationPositionError) => {
+      if (error.code === error.PERMISSION_DENIED) setLocateHint("定位被拒絕。請允許位置權限，乘客才能看到你的即時位置。");
+      else setLocateHint("目前無法取得定位，乘客暫時看不到你的即時位置。");
+    };
+
+    setLocateHint("正在回報即時位置給乘客…");
+    const watchId = navigator.geolocation.watchPosition(
+      (position) => {
+        setLocateHint("正在回報即時位置給乘客…");
+        publish(position.coords.latitude, position.coords.longitude);
+      },
+      onError,
+      { enableHighAccuracy: true, maximumAge: 4000, timeout: 10000 },
+    );
+    const timer = window.setInterval(() => {
+      navigator.geolocation.getCurrentPosition(
+        (position) => publish(position.coords.latitude, position.coords.longitude),
+        onError,
+        { enableHighAccuracy: true, maximumAge: 4000, timeout: 8000 },
+      );
+    }, 5000);
+
+    return () => {
+      navigator.geolocation.clearWatch(watchId);
+      window.clearInterval(timer);
+    };
+  }, [assignedIds, schema, schema?.has.driver_lat, schema?.has.driver_lng, schema?.has.driver_location_updated_at]);
 
   const offerId = offer ? String(offer.id) : "";
   const [timerFor, setTimerFor] = useState("");
@@ -154,9 +208,10 @@ function DriverView({ fleet, unknownCode }: { fleet: Fleet; unknownCode: string 
           <span>允許載客中接下一單</span>
           <span>{queueOn ? "ON" : "OFF"}</span>
         </button>
-        <SchemaNotice schema={schema} need={["status", "driver_info", "payment_type", "subsidy_amount"]} />
+        <SchemaNotice schema={schema} need={["status", "driver_info", "payment_type", "subsidy_amount", "driver_lat", "driver_lng", "driver_location_updated_at", "arrived_at"]} />
         {error ? <ErrorBox message={error} /> : null}
         {actionError ? <ErrorBox message={actionError} /> : null}
+        {locateHint ? <p className="rounded-2xl bg-sky-50 px-4 py-3 text-sm text-sky-950">{locateHint}</p> : null}
 
         <div className="grid grid-cols-3 gap-1 rounded-2xl bg-white p-1 shadow-sm">
           {(
@@ -202,6 +257,7 @@ function DriverView({ fleet, unknownCode }: { fleet: Fleet; unknownCode: string 
                 waitedMin={minutesSince(order.createdAt, now)}
                 busy={busyId === String(order.id)}
                 onAccept={() => setEtaOrder(order)}
+                onArrived={() => act(order, (s) => updateOrder(order, s, { arrivedAt: new Date().toISOString() }))}
                 onPickup={() => act(order, (s) => updateOrder(order, s, { status: "picked_up" }))}
                 onComplete={() => {
                   const quote = order.distanceKm != null ? quoteTrip(fleet.fare, order.distanceKm, new Date(order.createdAt)) : null;
@@ -348,6 +404,7 @@ function DriverOrderCard({
   waitedMin,
   busy,
   onAccept,
+  onArrived,
   onPickup,
   onComplete,
 }: {
@@ -360,6 +417,7 @@ function DriverOrderCard({
   waitedMin: number;
   busy: boolean;
   onAccept: () => void;
+  onArrived: () => void;
   onPickup: () => void;
   onComplete: () => void;
 }) {
@@ -424,6 +482,14 @@ function DriverOrderCard({
               <Navigation className="size-5" />
               開啟 Google Maps 導航
             </a>
+            {order.arrivedAt ? (
+              <p className="rounded-xl bg-emerald-50 px-3 py-2 text-center text-sm font-semibold text-emerald-800">已通知乘客：你已抵達上車點</p>
+            ) : (
+              <button type="button" disabled={busy || !canWrite || !schema?.has.arrived_at} onClick={onArrived} className="btn h-12 w-full bg-amber-400 text-base text-zinc-950">
+                {busy ? <LoaderCircle className="size-5 animate-spin" /> : <MapPin className="size-5" />}
+                我已抵達上車點
+              </button>
+            )}
             <button type="button" disabled={busy || !canWrite} onClick={onPickup} className="btn h-12 w-full bg-sky-500 text-base text-white">
               {busy ? <LoaderCircle className="size-5 animate-spin" /> : <UserCheck className="size-5" />}
               已上車
